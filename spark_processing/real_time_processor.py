@@ -3,30 +3,27 @@ from pyspark.sql.functions import from_json, col, expr
 from pyspark.sql.types import StructType, StructField, StringType, DoubleType, IntegerType
 import time
 
+from .spark_manager import get_spark_session
+from .shared_utils import load_model
+
 class RealTimeProcessor:
     def __init__(self, master="spark://node1:7077"):
+        # 使用共享的SparkSession管理
+        configs = {"spark.master": master, "spark.streaming.stopGracefullyOnShutdown": "true"}
         try:
             # 尝试连接到集群
-            self.spark = SparkSession.builder \
-                .appName("TelcoChurnRealTime") \
-                .master(master) \
-                .config("spark.streaming.stopGracefullyOnShutdown", "true") \
-                .getOrCreate()
+            self.spark = get_spark_session(app_name="TelcoChurnRealTime", configs=configs)
             print(f"成功连接到Spark集群: {master}")
         except Exception as e:
             # 如果连接失败，使用本地模式
             print(f"无法连接到Spark集群，使用本地模式: {str(e)}")
-            self.spark = SparkSession.builder \
-                .appName("TelcoChurnRealTimeLocal") \
-                .master("local[*]") \
-                .config("spark.streaming.stopGracefullyOnShutdown", "true") \
-                .getOrCreate()
+            configs["spark.master"] = "local[*]"
+            self.spark = get_spark_session(app_name="TelcoChurnRealTimeLocal", configs=configs)
         self.model = None
     
     def load_model(self, model_path):
         """加载预训练模型"""
-        from pyspark.ml import PipelineModel
-        self.model = PipelineModel.load(model_path)
+        self.model = load_model(model_path)
         print(f"模型已加载: {model_path}")
         return self.model
     

@@ -2,14 +2,44 @@ from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.models import User
-from django.contrib.auth.decorators import login_required, user_passes_test
+
 from django.shortcuts import get_object_or_404
+from functools import wraps
 import json
 from .models import UserProfile
 
+# 自定义登录装饰器，返回JSON响应而不是重定向
+def json_login_required(view_func):
+    @wraps(view_func)
+    def _wrapped_view(request, *args, **kwargs):
+        if not request.user.is_authenticated:
+            return JsonResponse({'status': 'error', 'message': '请先登录'}, status=401)
+        return view_func(request, *args, **kwargs)
+    return _wrapped_view
+
 # 检查是否为管理员
 def is_admin(user):
-    return user.is_authenticated and user.userprofile.role == 'admin'
+    if not user.is_authenticated:
+        return False
+    # 如果是超级用户，直接返回True
+    if user.is_superuser:
+        return True
+    try:
+        return user.userprofile.role == 'admin'
+    except UserProfile.DoesNotExist:
+        # 如果用户没有UserProfile记录，默认不是管理员
+        return False
+
+# 自定义管理员权限装饰器，返回JSON响应而不是重定向
+def json_admin_required(view_func):
+    @wraps(view_func)
+    def _wrapped_view(request, *args, **kwargs):
+        if not request.user.is_authenticated:
+            return JsonResponse({'status': 'error', 'message': '请先登录'}, status=401)
+        if not is_admin(request.user):
+            return JsonResponse({'status': 'error', 'message': '无管理员权限'}, status=403)
+        return view_func(request, *args, **kwargs)
+    return _wrapped_view
 
 @csrf_exempt
 def register(request):
@@ -66,12 +96,17 @@ def user_login(request):
             user = authenticate(username=username, password=password)
             if user is not None:
                 login(request, user)
+                try:
+                    role = user.userprofile.role
+                except UserProfile.DoesNotExist:
+                    # 如果用户没有UserProfile记录，使用默认角色
+                    role = 'user'
                 return JsonResponse({
                     'status': 'success',
                     'message': '登录成功',
                     'user_id': user.id,
                     'username': user.username,
-                    'role': user.userprofile.role
+                    'role': role
                 })
             else:
                 return JsonResponse({'status': 'error', 'message': '用户名或密码错误'})
@@ -79,7 +114,7 @@ def user_login(request):
             return JsonResponse({'status': 'error', 'message': str(e)})
     return JsonResponse({'status': 'error', 'message': 'Method not allowed'})
 
-@login_required
+@json_login_required
 def user_logout(request):
     """用户登出API"""
     if request.method == 'POST':
@@ -90,7 +125,7 @@ def user_logout(request):
             return JsonResponse({'status': 'error', 'message': str(e)})
     return JsonResponse({'status': 'error', 'message': 'Method not allowed'})
 
-@login_required
+@json_login_required
 def get_profile(request):
     """获取用户个人资料API"""
     if request.method == 'GET':
@@ -115,7 +150,7 @@ def get_profile(request):
             return JsonResponse({'status': 'error', 'message': str(e)})
     return JsonResponse({'status': 'error', 'message': 'Method not allowed'})
 
-@login_required
+@json_login_required
 def update_profile(request):
     """更新用户个人资料API"""
     if request.method == 'POST':
@@ -150,8 +185,8 @@ def update_profile(request):
             return JsonResponse({'status': 'error', 'message': str(e)})
     return JsonResponse({'status': 'error', 'message': 'Method not allowed'})
 
-@login_required
-@user_passes_test(is_admin)
+@json_login_required
+@json_admin_required
 def list_users(request):
     """列出所有用户API（管理员权限）"""
     if request.method == 'GET':
@@ -159,17 +194,28 @@ def list_users(request):
             users = User.objects.all()
             user_list = []
             for user in users:
-                user_profile = user.userprofile
+                try:
+                    user_profile = user.userprofile
+                    role = user_profile.role
+                    department = user_profile.department
+                    phone = user_profile.phone
+                    created_at = user_profile.created_at.strftime('%Y-%m-%d %H:%M:%S')
+                except UserProfile.DoesNotExist:
+                    # 如果用户没有UserProfile记录，使用默认值
+                    role = 'user'
+                    department = ''
+                    phone = ''
+                    created_at = user.date_joined.strftime('%Y-%m-%d %H:%M:%S')
                 user_list.append({
                     'id': user.id,
                     'username': user.username,
                     'email': user.email,
                     'first_name': user.first_name,
                     'last_name': user.last_name,
-                    'role': user_profile.role,
-                    'department': user_profile.department,
-                    'phone': user_profile.phone,
-                    'created_at': user_profile.created_at.strftime('%Y-%m-%d %H:%M:%S'),
+                    'role': role,
+                    'department': department,
+                    'phone': phone,
+                    'created_at': created_at,
                     'is_active': user.is_active
                 })
             return JsonResponse({
@@ -180,8 +226,8 @@ def list_users(request):
             return JsonResponse({'status': 'error', 'message': str(e)})
     return JsonResponse({'status': 'error', 'message': 'Method not allowed'})
 
-@login_required
-@user_passes_test(is_admin)
+@json_login_required
+@json_admin_required
 def get_user(request, user_id):
     """获取单个用户信息API（管理员权限）"""
     if request.method == 'GET':
@@ -207,8 +253,8 @@ def get_user(request, user_id):
             return JsonResponse({'status': 'error', 'message': str(e)})
     return JsonResponse({'status': 'error', 'message': 'Method not allowed'})
 
-@login_required
-@user_passes_test(is_admin)
+@json_login_required
+@json_admin_required
 def update_user(request, user_id):
     """更新用户信息API（管理员权限）"""
     if request.method == 'POST':
@@ -247,8 +293,8 @@ def update_user(request, user_id):
             return JsonResponse({'status': 'error', 'message': str(e)})
     return JsonResponse({'status': 'error', 'message': 'Method not allowed'})
 
-@login_required
-@user_passes_test(is_admin)
+@json_login_required
+@json_admin_required
 def delete_user(request, user_id):
     """删除用户API（管理员权限）"""
     if request.method == 'POST':

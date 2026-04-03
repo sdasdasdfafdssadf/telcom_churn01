@@ -24,4 +24,8 @@ urlpatterns = [
     path("api/data/", include("data_management.urls")),
     path("api/recommendation/", include("recommendation.urls")),
     path("api/user/", include("user_management.urls")),
+    path("api/tasks/", include("task_management.urls")),
+    path("api/audit/", include("audit_log.urls")),
+    path("api/models/", include("model_management.urls")),
+    path("api/", include("notification.urls")),
 ]

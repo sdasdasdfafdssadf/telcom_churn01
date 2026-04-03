@@ -12,6 +12,11 @@ def generate_recommendation(request):
             customer_data = data.get('customer_data', {})
             top_factors = data.get('top_factors', None)
             
+            # 转换top_factors为DataFrame
+            if top_factors is not None:
+                import pandas as pd
+                top_factors = pd.DataFrame(top_factors)
+            
             # 初始化推荐引擎
             engine = RecommendationEngine()
             

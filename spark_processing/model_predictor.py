@@ -1,11 +1,9 @@
 from pyspark.sql import SparkSession
-from pyspark.ml import PipelineModel
 import logging
-import os
-import pickle
 
 from .spark_manager import get_spark_session
 from .spark_config import get_spark_config
+from .shared_utils import load_model
 
 logger = logging.getLogger(__name__)
 
@@ -22,20 +20,12 @@ class ModelPredictor:
         logger.info(f"开始加载模型: {model_path}")
         
         try:
-            model = PipelineModel.load(model_path)
+            model = load_model(model_path)
             logger.info(f"模型已加载: {model_path}")
             return model
         except Exception as e:
             logger.error(f"模型加载失败: {str(e)}")
-            # 尝试使用备用方法
-            pickle_path = os.path.join(model_path, "model.pkl")
-            if os.path.exists(pickle_path):
-                with open(pickle_path, 'rb') as f:
-                    model = pickle.load(f)
-                logger.info(f"模型已从pickle加载: {pickle_path}")
-                return model
-            else:
-                raise
+            raise
     
     def predict_batch(self, model, df):
         """批量预测"""

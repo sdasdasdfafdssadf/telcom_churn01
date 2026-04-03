@@ -28,6 +28,8 @@ class SparkManager:
     _spark = None
     _config = None
     _app_count = 0
+    _max_retries = 3
+    _retry_delay = 1.0
     
     def __new__(cls):
         """单例模式实现"""
@@ -36,28 +38,84 @@ class SparkManager:
         return cls._instance
     
     @classmethod
+    def _check_spark_active(cls) -> bool:
+        """检查SparkSession是否真正活跃"""
+        if cls._spark is None:
+            return False
+        try:
+            # 尝试访问SparkContext
+            sc = cls._spark.sparkContext
+            if sc.isStopped():
+                return False
+            # 尝试简单操作验证
+            cls._spark.range(1).count()
+            return True
+        except Exception as e:
+            logger.warning(f"SparkSession健康检查失败: {e}")
+            return False
+    
+    @classmethod
     def get_session(cls, app_name: Optional[str] = None, 
                    configs: Optional[Dict[str, Any]] = None) -> SparkSession:
         """
-        获取SparkSession实例
-        
-        如果Session不存在则创建，存在则返回现有Session
-        
+        获取SparkSession实例，支持自动重连
+
+        如果Session不存在或已停止，则创建新Session
+        自动检测不健康的Session并重新创建
+
         Args:
             app_name: 应用名称
             configs: 额外的Spark配置
-            
+
         Returns:
             SparkSession实例
         """
-        if cls._spark is None or cls._spark._jsc.sc().isStopped():
-            cls._spark = cls._create_session(app_name, configs)
-            cls._app_count += 1
-            logger.info(f"创建新的SparkSession，当前应用数: {cls._app_count}")
-        else:
-            logger.debug("复用现有的SparkSession")
+        # 检查现有Session是否活跃
+        if cls._spark is not None:
+            if cls._check_spark_active():
+                logger.debug("复用现有的活跃SparkSession")
+                return cls._spark
+            else:
+                logger.warning("现有SparkSession不活跃，将重新创建")
+                try:
+                    cls._spark.stop()
+                except Exception as e:
+                    logger.warning(f"停止SparkSession时出错: {e}")
+                finally:
+                    cls._spark = None
         
-        return cls._spark
+        # 尝试创建新Session，带重试机制
+        for attempt in range(cls._max_retries):
+            try:
+                # 尝试获取或创建SparkSession
+                cls._spark = cls._create_session(app_name, configs)
+                cls._app_count += 1
+                logger.info(f"创建新的SparkSession成功，尝试次数: {attempt + 1}，当前应用数: {cls._app_count}")
+                return cls._spark
+            except Exception as e:
+                logger.error(f"创建SparkSession失败 (尝试 {attempt + 1}/{cls._max_retries}): {e}")
+                
+                # 特别处理SparkContext已存在的错误
+                if "Only one SparkContext should be running" in str(e):
+                    logger.warning("检测到SparkContext冲突，尝试清理环境")
+                    # 尝试强制停止所有Spark相关进程
+                    try:
+                        # 导入必要的模块
+                        from pyspark.context import SparkContext
+                        # 尝试获取并停止现有的SparkContext
+                        if SparkContext._active_spark_context:
+                            logger.info("停止现有的SparkContext")
+                            SparkContext._active_spark_context.stop()
+                    except Exception as stop_error:
+                        logger.warning(f"清理SparkContext时出错: {stop_error}")
+                
+                if attempt < cls._max_retries - 1:
+                    import time
+                    time.sleep(cls._retry_delay * (attempt + 1))
+                    continue
+                else:
+                    logger.error("所有重试都失败")
+                    raise
     
     @classmethod
     def _create_session(cls, app_name: Optional[str] = None,
@@ -130,12 +188,33 @@ class SparkManager:
     @classmethod
     def is_active(cls) -> bool:
         """检查SparkSession是否活跃"""
-        if cls._spark is None:
-            return False
-        try:
-            return not cls._spark._jsc.sc().isStopped()
-        except:
-            return False
+        return cls._check_spark_active()
+    
+    @classmethod
+    def get_health_status(cls) -> dict:
+        """获取Spark健康状态"""
+        status = {
+            'is_active': False,
+            'app_count': cls._app_count,
+            'spark_version': None,
+            'ui_url': None,
+            'error': None
+        }
+        
+        if cls._spark is not None:
+            try:
+                if cls._check_spark_active():
+                    status['is_active'] = True
+                    status['spark_version'] = cls._spark.version
+                    status['ui_url'] = cls._spark.sparkContext.uiWebUrl
+                else:
+                    status['error'] = 'SparkSession不健康'
+            except Exception as e:
+                status['error'] = str(e)
+        else:
+            status['error'] = 'SparkSession未创建'
+        
+        return status
     
     @classmethod
     def get_app_count(cls) -> int:
@@ -237,3 +316,9 @@ def stop_spark_session():
 def is_spark_active() -> bool:
     """便捷函数：检查SparkSession是否活跃"""
     return SparkManager.is_active()
+
+
+def reset_spark_config():
+    """重置Spark配置，停止现有Session"""
+    SparkManager.stop_session()
+    logger.info("Spark配置已重置，现有Session已停止")

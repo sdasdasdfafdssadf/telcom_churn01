@@ -4,6 +4,7 @@ import logging
 import os
 
 from .spark_manager import get_spark_session
+from .connection_pool import get_pooled_processor, pooled_spark_session
 from .spark_config import get_spark_config
 from .shared_utils import clean_data
 
@@ -14,20 +15,55 @@ class DataProcessor:
     数据处理器
     
     负责数据的加载、清洗、特征工程和保存
+    支持连接池模式，提高连接稳定性
     """
     
-    def __init__(self, spark=None, local_mode=False):
+    def __init__(self, spark=None, local_mode=False, use_pool=True):
         """
         初始化数据处理器
         
         Args:
             spark: SparkSession实例，如果为None则自动获取
             local_mode: 是否使用本地模式
+            use_pool: 是否使用连接池（推荐True）
         """
-        self.spark = spark or get_spark_session(app_name="TelcoChurnDataProcessor")
+        self._use_pool = use_pool
+        self._spark = spark
+        self._pooled_processor = None
         self.config = get_spark_config()
         self.hdfs_config = self.config.get_hdfs_config()
         self.local_mode = local_mode
+        
+        if use_pool and spark is None:
+            self._pooled_processor = get_pooled_processor()
+            logger.info("使用连接池模式")
+    
+    @property
+    def spark(self) -> SparkSession:
+        """获取SparkSession，支持连接池"""
+        if self._spark is not None:
+            return self._spark
+        
+        if self._pooled_processor is not None:
+            return self._pooled_processor.get_spark()
+        
+        # 回退到直接获取
+        return get_spark_session(app_name="TelcoChurnDataProcessor")
+    
+    def release(self):
+        """释放连接（仅连接池模式）"""
+        if self._pooled_processor is not None:
+            self._pooled_processor.release()
+            logger.debug("连接已释放")
+    
+    def __enter__(self):
+        """上下文管理器入口"""
+        return self
+    
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        """上下文管理器出口"""
+        self.release()
+        return False
     
     def load_data(self, file_path: str) -> DataFrame:
         """

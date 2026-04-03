@@ -29,6 +29,10 @@
             <el-icon><DataAnalysis /></el-icon>
             <span>模型预测</span>
           </el-menu-item>
+          <el-menu-item index="model-comparison" @click="$router.push('/model-comparison')">
+            <el-icon><DataLine /></el-icon>
+            <span>模型对比</span>
+          </el-menu-item>
           <el-menu-item index="intervention" @click="$router.push('/intervention')">
             <el-icon><MagicStick /></el-icon>
             <span>干预分析</span>
@@ -175,8 +179,12 @@ export default {
       if (userStr) {
         try {
           const userData = JSON.parse(userStr)
-          this.user.username = userData.username || '未知用户'
-          this.user.role = userData.role || 'user'
+          // 使用Vue的响应式方法更新整个user对象
+          this.user = {
+            username: userData.username || '未知用户',
+            role: userData.role || 'user'
+          }
+          console.log('用户信息已加载:', this.user)
           
           // 设置表单数据
           this.userForm.username = userData.username || '未知用户'

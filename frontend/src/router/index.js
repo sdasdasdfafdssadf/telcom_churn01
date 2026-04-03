@@ -3,6 +3,7 @@ import Login from '../views/Login.vue'
 import Register from '../views/Register.vue'
 import Dashboard from '../views/Dashboard.vue'
 import Prediction from '../views/Prediction.vue'
+import ModelComparison from '../views/ModelComparison.vue'
 import Intervention from '../views/Intervention.vue'
 import DataManagement from '../views/DataManagement.vue'
 import UserManagement from '../views/UserManagement.vue'
@@ -34,6 +35,11 @@ const routes = [
     component: Prediction
   },
   {
+    path: '/model-comparison',
+    name: 'ModelComparison',
+    component: ModelComparison
+  },
+  {
     path: '/intervention',
     name: 'Intervention',
     component: Intervention
@@ -62,8 +68,8 @@ const router = createRouter({
 
 // 路由守卫
 router.beforeEach((to, from, next) => {
-  const token = localStorage.getItem('token')
-  if (to.path !== '/login' && to.path !== '/register' && !token) {
+  const user = localStorage.getItem('user')
+  if (to.path !== '/login' && to.path !== '/register' && !user) {
     next('/login')
   } else {
     next()

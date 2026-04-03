@@ -1,5 +1,8 @@
 <template>
-  <div class="dashboard-container">
+  <div v-if="loading" class="skeleton-wrapper">
+    <Skeleton />
+  </div>
+  <div v-else class="dashboard-container">
     <el-header>
       <div class="header-left">
         <h1>电信客户流失预测系统</h1>
@@ -29,6 +32,10 @@
             <el-icon><DataAnalysis /></el-icon>
             <span>模型预测</span>
           </el-menu-item>
+          <el-menu-item index="model-comparison" @click="$router.push('/model-comparison')">
+            <el-icon><DataLine /></el-icon>
+            <span>模型对比</span>
+          </el-menu-item>
           <el-menu-item index="intervention" @click="$router.push('/intervention')">
             <el-icon><MagicStick /></el-icon>
             <span>干预分析</span>
@@ -45,53 +52,61 @@
       </el-aside>
       <el-main>
         <div class="dashboard-content">
+          <!-- 刷新按钮 -->
+          <div style="margin-bottom: 20px; text-align: right;">
+            <el-button type="primary" @click="refreshDashboardData" :loading="refreshing" size="small">
+              <el-icon><Refresh /></el-icon>
+              刷新数据
+            </el-button>
+          </div>
+          
           <!-- 关键指标卡片 -->
           <el-row :gutter="20">
             <el-col :span="6">
-              <el-card class="stats-card">
+              <el-card class="stats-card" :class="{ 'fade-in': !loading }">
                 <template #header>
                   <div class="card-header">
                     <el-icon><UserFilled /></el-icon>
                     <span>总客户数</span>
                   </div>
                 </template>
-                <div class="stats-value">7,043</div>
+                <div class="stats-value">{{ dashboardData ? dashboardData.overview.total_customers.toLocaleString() : '--' }}</div>
                 <div class="stats-change">+2.5% 较上月</div>
               </el-card>
             </el-col>
             <el-col :span="6">
-              <el-card class="stats-card">
+              <el-card class="stats-card" :class="{ 'fade-in': !loading }">
                 <template #header>
                   <div class="card-header">
                     <el-icon><Warning /></el-icon>
                     <span>当前流失率</span>
                   </div>
                 </template>
-                <div class="stats-value danger">26.5%</div>
+                <div class="stats-value danger">{{ dashboardData ? (dashboardData.overview.churn_rate * 100).toFixed(1) + '%' : '--' }}</div>
                 <div class="stats-change danger">+1.2% 较上月</div>
               </el-card>
             </el-col>
             <el-col :span="6">
-              <el-card class="stats-card">
+              <el-card class="stats-card" :class="{ 'fade-in': !loading }">
                 <template #header>
                   <div class="card-header">
                     <el-icon><Success /></el-icon>
                     <span>模型准确率</span>
                   </div>
                 </template>
-                <div class="stats-value success">85.3%</div>
+                <div class="stats-value success">{{ dashboardData ? (dashboardData.overview.model_accuracy * 100).toFixed(1) + '%' : '--' }}</div>
                 <div class="stats-change success">+3.1% 较上季度</div>
               </el-card>
             </el-col>
             <el-col :span="6">
-              <el-card class="stats-card">
+              <el-card class="stats-card" :class="{ 'fade-in': !loading }">
                 <template #header>
                   <div class="card-header">
                     <el-icon><TrendCharts /></el-icon>
                     <span>干预后流失率</span>
                   </div>
                 </template>
-                <div class="stats-value success">18.2%</div>
+                <div class="stats-value success">{{ dashboardData ? (dashboardData.overview.intervention_churn_rate * 100).toFixed(1) + '%' : '--' }}</div>
                 <div class="stats-change success">-8.3% 预期改善</div>
               </el-card>
             </el-col>
@@ -100,7 +115,7 @@
           <!-- 第一行：客户流失情况与模型预测能力 -->
           <el-row :gutter="20" style="margin-top: 20px;">
             <el-col :span="12">
-              <el-card class="chart-card">
+              <el-card class="chart-card" :class="{ 'fade-in': !loading }">
                 <template #header>
                   <div class="card-header">
                     <el-icon><PieChart /></el-icon>
@@ -111,7 +126,7 @@
               </el-card>
             </el-col>
             <el-col :span="12">
-              <el-card class="chart-card">
+              <el-card class="chart-card" :class="{ 'fade-in': !loading }">
                 <template #header>
                   <div class="card-header">
                     <el-icon><Histogram /></el-icon>
@@ -126,7 +141,7 @@
           <!-- 第二行：干预效果对比 -->
           <el-row :gutter="20" style="margin-top: 20px;">
             <el-col :span="12">
-              <el-card class="chart-card">
+              <el-card class="chart-card" :class="{ 'fade-in': !loading }">
                 <template #header>
                   <div class="card-header">
                     <el-icon><DataLine /></el-icon>
@@ -137,7 +152,7 @@
               </el-card>
             </el-col>
             <el-col :span="12">
-              <el-card class="chart-card">
+              <el-card class="chart-card" :class="{ 'fade-in': !loading }">
                 <template #header>
                   <div class="card-header">
                     <el-icon><TrendCharts /></el-icon>
@@ -152,7 +167,7 @@
           <!-- 第三行：流失因素分析 -->
           <el-row :gutter="20" style="margin-top: 20px;">
             <el-col :span="12">
-              <el-card class="chart-card">
+              <el-card class="chart-card" :class="{ 'fade-in': !loading }">
                 <template #header>
                   <div class="card-header">
                     <el-icon><Rank /></el-icon>
@@ -163,7 +178,7 @@
               </el-card>
             </el-col>
             <el-col :span="12">
-              <el-card class="chart-card">
+              <el-card class="chart-card" :class="{ 'fade-in': !loading }">
                 <template #header>
                   <div class="card-header">
                     <el-icon><Connection /></el-icon>
@@ -178,7 +193,7 @@
           <!-- 第四行：细分分析 -->
           <el-row :gutter="20" style="margin-top: 20px;">
             <el-col :span="24">
-              <el-card class="chart-card large">
+              <el-card class="chart-card large" :class="{ 'fade-in': !loading }">
                 <template #header>
                   <div class="card-header">
                     <el-icon><DataAnalysis /></el-icon>
@@ -197,29 +212,134 @@
 
 <script>
 import * as echarts from 'echarts'
+import axios from 'axios'
+import Skeleton from '../components/Skeleton.vue'
 
 export default {
   name: 'Dashboard',
+  components: {
+    Skeleton
+  },
   data() {
     return {
       activeMenu: 'dashboard',
       user: {
-        username: 'admin',
-        role: 'admin'
+        username: '',
+        role: ''
       },
-      charts: {}
+      charts: {},
+      dashboardData: null,
+      loading: true,
+      refreshing: false
     }
   },
   mounted() {
-    this.initCharts()
-  },
-  beforeUnmount() {
-    // 清理图表实例
-    Object.values(this.charts).forEach(chart => {
-      if (chart) chart.dispose()
-    })
+    this.loadUserInfo()
+    this.fetchDashboardData()
   },
   methods: {
+    loadUserInfo() {
+      const userStr = localStorage.getItem('user')
+      if (userStr) {
+        try {
+          const userData = JSON.parse(userStr)
+          // 使用Vue的响应式方法更新整个user对象
+          this.user = {
+            username: userData.username || '未知用户',
+            role: userData.role || 'user'
+          }
+          console.log('用户信息已加载:', this.user)
+        } catch (error) {
+          console.error('解析用户信息失败:', error)
+        }
+      }
+    },
+    fetchDashboardData() {
+      // 检查本地缓存
+      const cachedData = localStorage.getItem('dashboardData')
+      const cachedTime = localStorage.getItem('dashboardDataTime')
+      const now = new Date().getTime()
+      
+      // 如果缓存存在且未过期（5分钟内），使用缓存数据
+      if (cachedData && cachedTime && (now - parseInt(cachedTime)) < 5 * 60 * 1000) {
+        console.log('使用缓存的Dashboard数据')
+        this.dashboardData = JSON.parse(cachedData)
+        this.loading = false
+        this.$nextTick(() => {
+          this.initCharts()
+        })
+        return
+      }
+      
+      // 从后端API获取Dashboard数据，设置30秒超时
+      const apiBaseUrl = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000/api'
+      axios.get(`${apiBaseUrl}/data/dashboard/`, {
+        withCredentials: true, // 携带cookie，使用session认证
+        timeout: 30000 // 30秒超时
+      })
+        .then(response => {
+          if (response.data.status === 'success') {
+            this.dashboardData = response.data.data
+            this.loading = false
+            this.refreshing = false
+            
+            // 缓存数据到本地
+            localStorage.setItem('dashboardData', JSON.stringify(this.dashboardData))
+            localStorage.setItem('dashboardDataTime', now.toString())
+            
+            this.$nextTick(() => {
+              this.initCharts()
+            })
+          } else {
+            console.error('获取Dashboard数据失败:', response.data.message)
+            this.$message.error('获取数据失败: ' + response.data.message)
+            this.loading = false
+            this.refreshing = false
+          }
+        })
+        .catch(error => {
+          console.error('获取Dashboard数据失败:', error)
+          this.loading = false
+          this.refreshing = false
+          
+          // 如果有缓存数据，使用缓存数据作为后备
+          if (cachedData) {
+            console.log('使用缓存数据作为后备')
+            this.dashboardData = JSON.parse(cachedData)
+            this.$message.warning('使用缓存数据，可能不是最新的')
+            this.$nextTick(() => {
+              this.initCharts()
+            })
+          } else {
+            this.$message.error('获取数据失败，请检查网络连接')
+          }
+        })
+    },
+    
+    // 刷新数据方法
+    refreshDashboardData() {
+      // 清除本地缓存
+      localStorage.removeItem('dashboardData')
+      localStorage.removeItem('dashboardDataTime')
+      this.refreshing = true
+      
+      // 清除后端缓存
+      const apiBaseUrl = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000/api'
+      axios.post(`${apiBaseUrl}/data/dashboard/clear-cache/`, {}, {
+        withCredentials: true
+      })
+        .then(() => {
+          console.log('后端缓存已清除')
+          // 重新获取数据
+          this.fetchDashboardData()
+        })
+        .catch(error => {
+          console.error('清除后端缓存失败:', error)
+          // 即使清除缓存失败，也尝试重新获取数据
+          this.fetchDashboardData()
+        })
+    },
+    
     handleLogout() {
       localStorage.removeItem('token')
       localStorage.removeItem('user')
@@ -244,8 +364,12 @@ export default {
     
     // 1. 客户流失分布情况 - 饼图
     initChurnDistributionChart() {
+      if (!this.dashboardData) return
+      
       const chart = echarts.init(this.$refs.churnDistributionChart)
       this.charts.churnDistribution = chart
+      
+      const data = this.dashboardData.churn_distribution
       
       chart.setOption({
         tooltip: {
@@ -280,8 +404,8 @@ export default {
               }
             },
             data: [
-              { value: 1866, name: '已流失', itemStyle: { color: '#f56c6c' } },
-              { value: 5177, name: '未流失', itemStyle: { color: '#67c23a' } }
+              { value: data.churn, name: '已流失', itemStyle: { color: '#f56c6c' } },
+              { value: data.non_churn, name: '未流失', itemStyle: { color: '#67c23a' } }
             ]
           }
         ]
@@ -290,58 +414,52 @@ export default {
 
     // 2. 模型预测能力评估 - 雷达图
     initModelPerformanceChart() {
+      if (!this.dashboardData) return
+      
       const chart = echarts.init(this.$refs.modelPerformanceChart)
       this.charts.modelPerformance = chart
+      
+      const data = this.dashboardData.model_performance
+      const models = data.models
+      const metrics = data.metrics
       
       chart.setOption({
         tooltip: {
           trigger: 'item'
         },
         legend: {
-          data: ['随机森林', '逻辑回归', 'XGBoost'],
+          data: models,
           bottom: 0
         },
         radar: {
-          indicator: [
-            { name: '准确率', max: 100 },
-            { name: '精确率', max: 100 },
-            { name: '召回率', max: 100 },
-            { name: 'F1分数', max: 100 },
-            { name: 'AUC', max: 100 }
-          ],
+          indicator: metrics.map(metric => ({ name: metric.name, max: 100 })),
           radius: '65%',
           center: ['50%', '45%']
         },
         series: [{
           type: 'radar',
-          data: [
-            {
-              value: [85.3, 82.1, 78.5, 80.2, 88.6],
-              name: '随机森林',
-              itemStyle: { color: '#667eea' },
-              areaStyle: { opacity: 0.3 }
-            },
-            {
-              value: [79.2, 76.8, 74.3, 75.5, 82.1],
-              name: '逻辑回归',
-              itemStyle: { color: '#f56c6c' },
-              areaStyle: { opacity: 0.3 }
-            },
-            {
-              value: [87.1, 84.5, 81.2, 82.8, 90.3],
-              name: 'XGBoost',
-              itemStyle: { color: '#67c23a' },
+          data: models.map((model, index) => {
+            const color = ['#667eea', '#f56c6c', '#67c23a'][index % 3]
+            const values = metrics.map(metric => metric.values[index])
+            return {
+              value: values,
+              name: model,
+              itemStyle: { color },
               areaStyle: { opacity: 0.3 }
             }
-          ]
+          })
         }]
       })
     },
 
     // 3. 干预前后流失率对比 - 柱状图
     initInterventionComparisonChart() {
+      if (!this.dashboardData) return
+      
       const chart = echarts.init(this.$refs.interventionComparisonChart)
       this.charts.interventionComparison = chart
+      
+      const data = this.dashboardData.intervention_comparison
       
       chart.setOption({
         tooltip: {
@@ -360,7 +478,7 @@ export default {
         },
         xAxis: {
           type: 'category',
-          data: ['总体', '高价值客户', '新客户', '长期客户', '合约到期']
+          data: data.categories
         },
         yAxis: {
           type: 'value',
@@ -372,13 +490,13 @@ export default {
           {
             name: '干预前',
             type: 'bar',
-            data: [26.5, 32.1, 28.3, 18.5, 45.2],
+            data: data.before.map(value => value * 100),
             itemStyle: { color: '#f56c6c' }
           },
           {
             name: '干预后',
             type: 'bar',
-            data: [18.2, 22.5, 19.8, 12.3, 28.6],
+            data: data.after.map(value => value * 100),
             itemStyle: { color: '#67c23a' }
           }
         ]
@@ -387,8 +505,12 @@ export default {
 
     // 4. 干预效果趋势分析 - 折线图
     initInterventionTrendChart() {
+      if (!this.dashboardData) return
+      
       const chart = echarts.init(this.$refs.interventionTrendChart)
       this.charts.interventionTrend = chart
+      
+      const data = this.dashboardData.intervention_trend
       
       chart.setOption({
         tooltip: {
@@ -407,7 +529,7 @@ export default {
         xAxis: {
           type: 'category',
           boundaryGap: false,
-          data: ['1月', '2月', '3月', '4月', '5月', '6月', '7月预测', '8月预测']
+          data: data.map(item => item.month)
         },
         yAxis: {
           type: 'value',
@@ -419,21 +541,21 @@ export default {
           {
             name: '实际流失率',
             type: 'line',
-            data: [24.5, 25.2, 26.8, 27.1, 26.9, 26.5, null, null],
+            data: data.map(item => item.actual ? item.actual * 100 : null),
             itemStyle: { color: '#909399' },
             lineStyle: { type: 'solid' }
           },
           {
             name: '预测流失率',
             type: 'line',
-            data: [24.5, 25.2, 26.8, 27.1, 26.9, 26.5, 27.8, 28.5],
+            data: data.map(item => item.predicted ? item.predicted * 100 : null),
             itemStyle: { color: '#f56c6c' },
             lineStyle: { type: 'dashed' }
           },
           {
             name: '干预后预测',
             type: 'line',
-            data: [null, null, null, null, null, 26.5, 22.3, 18.2],
+            data: data.map(item => item.after_intervention ? item.after_intervention * 100 : null),
             itemStyle: { color: '#67c23a' },
             lineStyle: { type: 'solid', width: 3 },
             areaStyle: {
@@ -449,52 +571,62 @@ export default {
 
     // 5. 流失因素重要性排名 - 横向柱状图
     initFactorImportanceChart() {
+      if (!this.dashboardData) return
+      
       const chart = echarts.init(this.$refs.factorImportanceChart)
       this.charts.factorImportance = chart
+      
+      const data = this.dashboardData.factor_importance
+      
+      // 确保数据按重要性降序排序
+      const sortedData = [...data].sort((a, b) => b.importance - a.importance)
       
       chart.setOption({
         tooltip: {
           trigger: 'axis',
-          axisPointer: { type: 'shadow' }
+          axisPointer: { type: 'shadow' },
+          formatter: function(params) {
+            return `${params.name}<br/>重要性: ${params.value}%`
+          }
         },
         grid: {
           left: '3%',
-          right: '4%',
-          bottom: '3%',
+          right: '15%',
+          bottom: '5%',
+          top: '3%',
           containLabel: true
         },
         xAxis: {
           type: 'value',
           axisLabel: {
             formatter: '{value}%'
-          }
+          },
+          min: 0, // 确保X轴从0开始
+          max: 30  // 设置适当的最大值
         },
         yAxis: {
           type: 'category',
-          data: ['支付方式', '技术支持', '在线安全', '设备保护', '流媒体TV', 
-                 '流媒体电影', '合约类型', '月消费', '在网时长', '总消费'],
-          inverse: true
+          data: sortedData.map(item => item.factor),
+          inverse: true,
+          axisLabel: {
+            fontSize: 12,
+            interval: 0
+          }
         },
         series: [
           {
             type: 'bar',
-            data: [
-              { value: 8.5, itemStyle: { color: '#e6a23c' } },
-              { value: 9.2, itemStyle: { color: '#e6a23c' } },
-              { value: 10.1, itemStyle: { color: '#e6a23c' } },
-              { value: 11.3, itemStyle: { color: '#e6a23c' } },
-              { value: 12.5, itemStyle: { color: '#67c23a' } },
-              { value: 13.2, itemStyle: { color: '#67c23a' } },
-              { value: 15.8, itemStyle: { color: '#f56c6c' } },
-              { value: 18.5, itemStyle: { color: '#f56c6c' } },
-              { value: 22.3, itemStyle: { color: '#f56c6c' } },
-              { value: 25.6, itemStyle: { color: '#f56c6c' } }
-            ],
+            data: sortedData.map(item => ({
+              value: item.importance,
+              itemStyle: { color: item.color }
+            })),
             label: {
               show: true,
               position: 'right',
-              formatter: '{c}%'
-            }
+              formatter: '{c}%',
+              fontSize: 11
+            },
+            barWidth: '60%'
           }
         ]
       })
@@ -502,17 +634,13 @@ export default {
 
     // 6. 流失因素与流失关系热力图
     initFactorCorrelationChart() {
+      if (!this.dashboardData) return
+      
       const chart = echarts.init(this.$refs.factorCorrelationChart)
       this.charts.factorCorrelation = chart
       
-      const factors = ['合约类型', '月消费', '在网时长', '支付方式', '技术支持']
-      const data = [
-        [0, 0, 0.85], [0, 1, 0.72], [0, 2, 0.68], [0, 3, 0.45], [0, 4, 0.38],
-        [1, 0, 0.72], [1, 1, 0.91], [1, 2, 0.65], [1, 3, 0.52], [1, 4, 0.41],
-        [2, 0, 0.68], [2, 1, 0.65], [2, 2, 0.88], [2, 3, 0.48], [2, 4, 0.35],
-        [3, 0, 0.45], [3, 1, 0.52], [3, 2, 0.48], [3, 3, 0.76], [3, 4, 0.42],
-        [4, 0, 0.38], [4, 1, 0.41], [4, 2, 0.35], [4, 3, 0.42], [4, 4, 0.82]
-      ]
+      const data = this.dashboardData.factor_correlation
+      const factors = data.factors
       
       chart.setOption({
         tooltip: {
@@ -522,19 +650,29 @@ export default {
           }
         },
         grid: {
-          height: '70%',
-          top: '10%'
+          height: '75%',
+          top: '5%',
+          left: '15%',
+          right: '5%'
         },
         xAxis: {
           type: 'category',
           data: factors,
           splitArea: { show: true },
-          axisLabel: { rotate: 30 }
+          axisLabel: { 
+            rotate: 45,
+            fontSize: 10,
+            interval: 0
+          }
         },
         yAxis: {
           type: 'category',
           data: factors,
-          splitArea: { show: true }
+          splitArea: { show: true },
+          axisLabel: {
+            fontSize: 10,
+            interval: 0
+          }
         },
         visualMap: {
           min: 0,
@@ -549,9 +687,10 @@ export default {
         },
         series: [{
           type: 'heatmap',
-          data: data,
+          data: data.data,
           label: {
             show: true,
+            fontSize: 8,
             formatter: function(params) {
               return params.data[2].toFixed(2)
             }
@@ -568,8 +707,12 @@ export default {
 
     // 7. 多维度流失因素分析 - 桑基图
     initMultiDimensionChart() {
+      if (!this.dashboardData) return
+      
       const chart = echarts.init(this.$refs.multiDimensionChart)
       this.charts.multiDimension = chart
+      
+      const data = this.dashboardData.sankey_data
       
       chart.setOption({
         tooltip: {
@@ -582,36 +725,8 @@ export default {
           emphasis: {
             focus: 'adjacency'
           },
-          data: [
-            { name: '高月消费' },
-            { name: '低月消费' },
-            { name: '长期合约' },
-            { name: '短期合约' },
-            { name: '高在网时长' },
-            { name: '低在网时长' },
-            { name: '使用增值服务' },
-            { name: '未使用增值服务' },
-            { name: '流失' },
-            { name: '留存' }
-          ],
-          links: [
-            { source: '高月消费', target: '流失', value: 320 },
-            { source: '高月消费', target: '留存', value: 680 },
-            { source: '低月消费', target: '流失', value: 580 },
-            { source: '低月消费', target: '留存', value: 420 },
-            { source: '长期合约', target: '流失', value: 180 },
-            { source: '长期合约', target: '留存', value: 820 },
-            { source: '短期合约', target: '流失', value: 720 },
-            { source: '短期合约', target: '留存', value: 280 },
-            { source: '高在网时长', target: '流失', value: 220 },
-            { source: '高在网时长', target: '留存', value: 780 },
-            { source: '低在网时长', target: '流失', value: 680 },
-            { source: '低在网时长', target: '留存', value: 320 },
-            { source: '使用增值服务', target: '流失', value: 280 },
-            { source: '使用增值服务', target: '留存', value: 720 },
-            { source: '未使用增值服务', target: '流失', value: 620 },
-            { source: '未使用增值服务', target: '留存', value: 380 }
-          ],
+          data: data.nodes,
+          links: data.links,
           lineStyle: {
             color: 'gradient',
             curveness: 0.5
@@ -623,8 +738,15 @@ export default {
           },
           label: {
             color: 'rgba(0,0,0,0.7)',
-            fontSize: 12
-          }
+            fontSize: 10,
+            formatter: function(params) {
+              // 简化标签显示，避免重叠
+              return params.name.length > 6 ? params.name.substring(0, 6) + '...' : params.name
+            }
+          },
+          nodeWidth: 20,
+          nodeGap: 8,
+          layoutIterations: 32
         }
       })
     }
@@ -637,6 +759,11 @@ export default {
   height: 100vh;
   display: flex;
   flex-direction: column;
+}
+
+.skeleton-wrapper {
+  height: 100vh;
+  overflow: hidden;
 }
 
 .el-header {
@@ -678,6 +805,20 @@ export default {
 
 .stats-card {
   height: 150px;
+  transition: all 0.5s ease;
+}
+
+.chart-card {
+  height: 600px;
+  transition: all 0.5s ease;
+}
+
+.chart-card.large {
+  height: 700px;
+}
+
+.fade-in {
+  animation: fadeIn 0.5s ease-in-out;
 }
 
 .card-header {
@@ -704,20 +845,23 @@ export default {
   color: #67c23a;
 }
 
-.chart-card {
-  height: 350px;
-}
-
-.chart-card.large {
-  height: 450px;
-}
-
 .chart-container {
   width: 100%;
-  height: 280px;
+  height: 530px;
 }
 
 .chart-container.large {
-  height: 380px;
+  height: 630px;
+}
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 </style>

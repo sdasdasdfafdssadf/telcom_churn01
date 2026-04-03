@@ -6,13 +6,13 @@ Spark处理模块
 """
 
 # 配置管理
-from .spark_config import SparkConfig, get_spark_config, reset_spark_config
+from .spark_config import SparkConfig, get_spark_config
 
 # SparkSession管理
 from .spark_manager import (
     SparkManager, SparkResourceManager,
     get_spark_session, stop_spark_session, is_spark_active,
-    spark_session_context
+    spark_session_context, reset_spark_config
 )
 
 # 工具函数

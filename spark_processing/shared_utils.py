@@ -111,14 +111,25 @@ def load_model(path: str):
         模型对象
     """
     from pyspark.ml import PipelineModel
+    import os
+    import pickle
+    
     try:
         model = PipelineModel.load(path)
         logger.info(f"模型已加载从: {path}")
         return model
     except Exception as e:
         logger.error(f"模型加载失败: {str(e)}")
-        logger.info("模型加载失败，建议重新训练模型。")
-        raise
+        # 尝试使用备用方法
+        pickle_path = os.path.join(path, "model.pkl")
+        if os.path.exists(pickle_path):
+            with open(pickle_path, 'rb') as f:
+                model = pickle.load(f)
+            logger.info(f"模型已从pickle加载: {pickle_path}")
+            return model
+        else:
+            logger.info("模型加载失败，建议重新训练模型。")
+            raise
 
 
 def df_to_pandas(df):

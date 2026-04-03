@@ -1,12 +1,26 @@
 <template>
   <div id="app">
-    <router-view />
+    <keep-alive :include="cachedViews">
+      <router-view />
+    </keep-alive>
   </div>
 </template>
 
 <script>
 export default {
-  name: 'App'
+  name: 'App',
+  data() {
+    return {
+      // 需要缓存的组件名称列表
+      cachedViews: [
+        'Intervention',
+        'Dashboard',
+        'Prediction',
+        'DataManagement',
+        'ModelComparison'
+      ]
+    }
+  }
 }
 </script>
 

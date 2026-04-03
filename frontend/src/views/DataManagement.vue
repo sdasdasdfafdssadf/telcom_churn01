@@ -29,6 +29,10 @@
             <el-icon><DataAnalysis /></el-icon>
             <span>模型预测</span>
           </el-menu-item>
+          <el-menu-item index="model-comparison" @click="$router.push('/model-comparison')">
+            <el-icon><DataLine /></el-icon>
+            <span>模型对比</span>
+          </el-menu-item>
           <el-menu-item index="intervention" @click="$router.push('/intervention')">
             <el-icon><MagicStick /></el-icon>
             <span>干预分析</span>
@@ -59,16 +63,18 @@
                   action="#"
                   :auto-upload="false"
                   :on-change="handleFileChange"
-                  :show-file-list="true"
+                  :file-list="fileList"
+                  :limit="1"
+                  accept=".csv,.parquet"
                 >
                   <el-button type="primary">选择文件</el-button>
                   <template #tip>
                     <div class="el-upload__tip">
-                      请上传CSV格式的数据文件
+                      请上传CSV或Parquet格式的数据文件
                     </div>
                   </template>
                 </el-upload>
-                <el-button type="primary" @click="handleUpload" style="margin-top: 10px;">上传数据</el-button>
+                <el-button type="primary" @click="handleUpload" style="margin-top: 10px;" :disabled="fileList.length === 0">上传数据</el-button>
               </el-tab-pane>
               <el-tab-pane label="数据列表" name="list">
                 <el-table :data="datasets" style="width: 100%">
@@ -92,15 +98,15 @@
                     </div>
                   </template>
                   <div class="data-content-view">
-                    <el-table :data="datasetContent" style="width: 100%" :max-height="400">
-                      <el-table-column v-for="(value, key) in datasetContent[0] || {}" :key="key" :prop="key" :label="key"></el-table-column>
-                    </el-table>
+                      <el-table :data="datasetContent" style="width: 100%" :max-height="400">
+                        <el-table-column v-for="(value, key) in datasetContent[0] || {}" :key="key" :prop="key" :label="key"></el-table-column>
+                      </el-table>
                     <div class="pagination" style="margin-top: 10px; text-align: right;">
                       <el-pagination
                         @size-change="handleSizeChange"
                         @current-change="handleCurrentChange"
                         :current-page="currentPage"
-                        :page-sizes="[10, 20, 50, 100]"
+                        :page-sizes="[2, 5, 10, 20]"
                         :page-size="pageSize"
                         layout="total, sizes, prev, pager, next, jumper"
                         :total="totalItems"
@@ -163,13 +169,11 @@ export default {
       activeMenu: 'data',
       activeTab: 'upload',
       user: {
-        username: 'admin',
-        role: 'admin'
+        username: '',
+        role: ''
       },
-      datasets: [
-        { id: 1, name: 'Telco-Customer-Churn.csv', records: 7043, upload_date: '2026-03-29' },
-        { id: 2, name: 'processed_data.parquet', records: 7043, upload_date: '2026-03-29' }
-      ],
+      datasets: [],
+      fileList: [],
       stats: {
         total_customers: 7043,
         churn_rate: 0.2654,
@@ -183,11 +187,15 @@ export default {
       selectedDataset: null,
       datasetContent: [],
       currentPage: 1,
-      pageSize: 10,
+      pageSize: 2,
       totalItems: 0
     }
   },
   mounted() {
+    // 从localStorage读取用户信息
+    this.loadUserInfo()
+    // 获取数据列表
+    this.fetchDatasets()
     // 初始时如果当前是stats标签页，则初始化图表
     if (this.activeTab === 'stats') {
       this.$nextTick(() => {
@@ -204,17 +212,99 @@ export default {
       }
     }
   },
+  computed: {
+    paginatedDatasetContent() {
+      const start = (this.currentPage - 1) * this.pageSize
+      const end = start + this.pageSize
+      return this.datasetContent.slice(start, end)
+    }
+  },
   methods: {
+    loadUserInfo() {
+      const userStr = localStorage.getItem('user')
+      if (userStr) {
+        try {
+          const userData = JSON.parse(userStr)
+          // 使用Vue的响应式方法更新整个user对象
+          this.user = {
+            username: userData.username || '未知用户',
+            role: userData.role || 'user'
+          }
+          console.log('用户信息已加载:', this.user)
+        } catch (error) {
+          console.error('解析用户信息失败:', error)
+        }
+      }
+    },
     handleLogout() {
       localStorage.removeItem('token')
       localStorage.removeItem('user')
       this.$router.push('/login')
     },
-    handleFileChange(file) {
-      console.log('文件上传:', file)
+    handleFileChange(file, fileList) {
+      console.log('文件选择:', file)
+      this.fileList = fileList
     },
     handleUpload() {
-      this.$message.success('数据上传成功')
+      if (this.fileList.length === 0) {
+        this.$message.error('请先选择文件')
+        return
+      }
+      
+      const file = this.fileList[0].raw
+      const formData = new FormData()
+      formData.append('file', file)
+      
+      // 显示加载提示
+      const loadingMessage = this.$message({
+        message: '正在上传数据，请稍候...',
+        type: 'info',
+        duration: 0,
+        showClose: true
+      })
+      
+      // 调用后端API上传文件
+      axios.post('http://localhost:8000/api/data/upload/', formData, {
+        headers: {
+          'Content-Type': 'multipart/form-data'
+        },
+        withCredentials: true // 携带cookie，使用session认证
+      })
+        .then(response => {
+          loadingMessage.close()
+          if (response.data.status === 'success') {
+            this.$message.success('数据上传成功')
+            // 清空文件列表
+            this.fileList = []
+            // 刷新数据列表
+            this.fetchDatasets()
+          } else {
+            this.$message.error(response.data.message)
+          }
+        })
+        .catch(error => {
+          loadingMessage.close()
+          console.error('上传失败:', error)
+          this.$message.error('上传失败，请重试')
+        })
+    },
+    fetchDatasets() {
+      // 从后端API获取数据列表
+      axios.get('http://localhost:8000/api/data/list/', {
+        withCredentials: true // 携带cookie，使用session认证
+      })
+        .then(response => {
+          if (response.data.status === 'success') {
+            this.datasets = response.data.datasets
+            this.totalItems = this.datasets.length
+          } else {
+            this.$message.error(response.data.message)
+          }
+        })
+        .catch(error => {
+          console.error('获取数据列表失败:', error)
+          this.$message.error('获取数据列表失败，请重试')
+        })
     },
     processData(id) {
       this.$message.success('数据处理成功')
@@ -225,7 +315,23 @@ export default {
         cancelButtonText: '取消',
         type: 'warning'
       }).then(() => {
-        this.$message.success('删除成功')
+        // 调用后端API删除数据
+        axios.post(`http://localhost:8000/api/data/delete/`, { file_id: id }, {
+          withCredentials: true // 携带cookie，使用session认证
+        })
+          .then(response => {
+            if (response.data.status === 'success') {
+              this.$message.success('删除成功')
+              // 刷新数据列表
+              this.fetchDatasets()
+            } else {
+              this.$message.error(response.data.message)
+            }
+          })
+          .catch(error => {
+            console.error('删除失败:', error)
+            this.$message.error('删除失败，请重试')
+          })
       }).catch(() => {
         this.$message.info('已取消删除')
       })
@@ -233,130 +339,47 @@ export default {
     viewData(dataset) {
       this.selectedDataset = dataset
       this.currentPage = 1
-      this.pageSize = 10
+      this.pageSize = 2
       // 模拟获取数据内容，实际项目中应该调用后端API
       this.getDatasetContent()
     },
     getDatasetContent() {
-      // 模拟数据内容
-      this.datasetContent = [
-        {
-          customerID: '7590-VHVEG',
-          gender: 'Female',
-          SeniorCitizen: 0,
-          Partner: 'Yes',
-          Dependents: 'No',
-          tenure: 1,
-          PhoneService: 'No',
-          MultipleLines: 'No phone service',
-          InternetService: 'DSL',
-          OnlineSecurity: 'No',
-          OnlineBackup: 'Yes',
-          DeviceProtection: 'No',
-          TechSupport: 'No',
-          StreamingTV: 'No',
-          StreamingMovies: 'No',
-          Contract: 'Month-to-month',
-          PaperlessBilling: 'Yes',
-          PaymentMethod: 'Electronic check',
-          MonthlyCharges: 29.85,
-          TotalCharges: 29.85,
-          Churn: 'No'
-        },
-        {
-          customerID: '5575-GNVDE',
-          gender: 'Male',
-          SeniorCitizen: 0,
-          Partner: 'No',
-          Dependents: 'No',
-          tenure: 34,
-          PhoneService: 'Yes',
-          MultipleLines: 'No',
-          InternetService: 'DSL',
-          OnlineSecurity: 'Yes',
-          OnlineBackup: 'No',
-          DeviceProtection: 'Yes',
-          TechSupport: 'No',
-          StreamingTV: 'No',
-          StreamingMovies: 'No',
-          Contract: 'One year',
-          PaperlessBilling: 'No',
-          PaymentMethod: 'Mailed check',
-          MonthlyCharges: 56.95,
-          TotalCharges: 1889.5,
-          Churn: 'No'
-        },
-        {
-          customerID: '3668-QPYBK',
-          gender: 'Male',
-          SeniorCitizen: 0,
-          Partner: 'No',
-          Dependents: 'No',
-          tenure: 2,
-          PhoneService: 'Yes',
-          MultipleLines: 'No',
-          InternetService: 'Fiber optic',
-          OnlineSecurity: 'No',
-          OnlineBackup: 'No',
-          DeviceProtection: 'No',
-          TechSupport: 'No',
-          StreamingTV: 'Yes',
-          StreamingMovies: 'Yes',
-          Contract: 'Month-to-month',
-          PaperlessBilling: 'Yes',
-          PaymentMethod: 'Electronic check',
-          MonthlyCharges: 53.85,
-          TotalCharges: 108.15,
-          Churn: 'Yes'
-        },
-        {
-          customerID: '7795-CFOCW',
-          gender: 'Female',
-          SeniorCitizen: 0,
-          Partner: 'Yes',
-          Dependents: 'No',
-          tenure: 45,
-          PhoneService: 'No',
-          MultipleLines: 'No phone service',
-          InternetService: 'DSL',
-          OnlineSecurity: 'Yes',
-          OnlineBackup: 'Yes',
-          DeviceProtection: 'Yes',
-          TechSupport: 'No',
-          StreamingTV: 'No',
-          StreamingMovies: 'No',
-          Contract: 'One year',
-          PaperlessBilling: 'No',
-          PaymentMethod: 'Bank transfer (automatic)',
-          MonthlyCharges: 42.30,
-          TotalCharges: 1840.75,
-          Churn: 'No'
-        },
-        {
-          customerID: '9237-HQITU',
-          gender: 'Male',
-          SeniorCitizen: 0,
-          Partner: 'Yes',
-          Dependents: 'Yes',
-          tenure: 2, 
-          PhoneService: 'Yes',
-          MultipleLines: 'Yes',
-          InternetService: 'Fiber optic',
-          OnlineSecurity: 'No',
-          OnlineBackup: 'No',
-          DeviceProtection: 'Yes',
-          TechSupport: 'No',
-          StreamingTV: 'Yes',
-          StreamingMovies: 'No',
-          Contract: 'Month-to-month',
-          PaperlessBilling: 'Yes',
-          PaymentMethod: 'Electronic check',
-          MonthlyCharges: 70.70,
-          TotalCharges: 151.65,
-          Churn: 'Yes'
-        }
-      ]
-      this.totalItems = this.datasetContent.length
+      // 从后端API获取数据内容
+      if (!this.selectedDataset) return
+      
+      // 显示加载提示
+      const loadingMessage = this.$message({
+        message: '正在加载数据内容，请稍候...',
+        type: 'info',
+        duration: 0,
+        showClose: true
+      })
+      
+      axios.post('http://localhost:8000/api/data/content/', {
+        file_id: this.selectedDataset.id,
+        page: this.currentPage,
+        page_size: this.pageSize
+      }, {
+        withCredentials: true // 携带cookie，使用session认证
+      })
+        .then(response => {
+          loadingMessage.close()
+          if (response.data.status === 'success') {
+            this.datasetContent = response.data.data
+            this.totalItems = response.data.total
+          } else {
+            this.$message.error(response.data.message)
+            this.datasetContent = []
+            this.totalItems = 0
+          }
+        })
+        .catch(error => {
+          loadingMessage.close()
+          console.error('获取数据内容失败:', error)
+          this.$message.error('获取数据内容失败，请重试')
+          this.datasetContent = []
+          this.totalItems = 0
+        })
     },
     handleSizeChange(size) {
       this.pageSize = size

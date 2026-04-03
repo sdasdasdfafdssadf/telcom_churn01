@@ -48,12 +48,20 @@ export default {
     handleLogin() {
       this.$refs.loginForm.validate((valid) => {
         if (valid) {
-          // 模拟登录，实际项目中应该调用后端API
-          axios.post('http://localhost:8000/api/user/login/', this.loginForm)
+          // 调用后端API登录
+          axios.post('http://localhost:8000/api/user/login/', this.loginForm, {
+            withCredentials: true // 携带cookie，使用session认证
+          })
             .then(response => {
               if (response.data.status === 'success') {
-                localStorage.setItem('token', 'dummy-token') // 实际项目中应该存储真实token
-                localStorage.setItem('user', JSON.stringify(response.data))
+                // 只存储用户信息，不包含status和message
+                const userInfo = {
+                  username: response.data.username,
+                  role: response.data.role,
+                  user_id: response.data.user_id
+                }
+                localStorage.setItem('user', JSON.stringify(userInfo))
+                this.$message.success('登录成功')
                 this.$router.push('/dashboard')
               } else {
                 this.$message.error(response.data.message)
@@ -61,10 +69,7 @@ export default {
             })
             .catch(error => {
               console.error('登录失败:', error)
-              // 模拟登录成功
-              localStorage.setItem('token', 'dummy-token')
-              localStorage.setItem('user', JSON.stringify({ username: this.loginForm.username }))
-              this.$router.push('/dashboard')
+              this.$message.error('登录失败，请检查用户名和密码')
             })
         }
       })

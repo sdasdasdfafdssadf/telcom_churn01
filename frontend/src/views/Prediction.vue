@@ -29,6 +29,10 @@
             <el-icon><DataAnalysis /></el-icon>
             <span>模型预测</span>
           </el-menu-item>
+          <el-menu-item index="model-comparison" @click="$router.push('/model-comparison')">
+            <el-icon><DataLine /></el-icon>
+            <span>模型对比</span>
+          </el-menu-item>
           <el-menu-item index="intervention" @click="$router.push('/intervention')">
             <el-icon><MagicStick /></el-icon>
             <span>干预分析</span>
@@ -215,21 +219,34 @@
                   </template>
                 </el-upload>
                 <el-button type="primary" @click="handleBatchPredict" style="margin-left: 10px;">开始批量预测</el-button>
-                <el-table v-if="batchResults.length > 0" :data="batchResults" style="margin-top: 20px;">
-                  <el-table-column prop="customer_id" label="客户ID"></el-table-column>
-                  <el-table-column prop="churn_probability" label="流失概率">
-                    <template #default="scope">
-                      {{ (scope.row.churn_probability * 100).toFixed(2) }}%
-                    </template>
-                  </el-table-column>
-                  <el-table-column prop="prediction" label="预测结果">
-                    <template #default="scope">
-                      <el-tag :type="scope.row.prediction === 'Churn' ? 'danger' : 'success'">
-                        {{ scope.row.prediction === 'Churn' ? '会流失' : '不会流失' }}
-                      </el-tag>
-                    </template>
-                  </el-table-column>
-                </el-table>
+                <div v-if="batchResults.length > 0" style="margin-top: 20px;">
+                  <el-table :data="paginatedBatchResults" style="width: 100%;">
+                    <el-table-column prop="customer_id" label="客户ID"></el-table-column>
+                    <el-table-column prop="churn_probability" label="流失概率">
+                      <template #default="scope">
+                        {{ (scope.row.churn_probability * 100).toFixed(2) }}%
+                      </template>
+                    </el-table-column>
+                    <el-table-column prop="prediction" label="预测结果">
+                      <template #default="scope">
+                        <el-tag :type="scope.row.prediction === 'Churn' ? 'danger' : 'success'">
+                          {{ scope.row.prediction === 'Churn' ? '会流失' : '不会流失' }}
+                        </el-tag>
+                      </template>
+                    </el-table-column>
+                  </el-table>
+                  <div style="margin-top: 20px; display: flex; justify-content: flex-end;">
+                    <el-pagination
+                      v-model:current-page="pagination.currentPage"
+                      v-model:page-size="pagination.pageSize"
+                      :page-sizes="[5, 10, 20, 50]"
+                      layout="total, sizes, prev, pager, next, jumper"
+                      :total="pagination.total"
+                      @size-change="handleSizeChange"
+                      @current-change="handleCurrentChange"
+                    />
+                  </div>
+                </div>
               </el-tab-pane>
               <el-tab-pane label="历史预测" name="history">
                 <el-table :data="historyResults" style="width: 100%">
@@ -284,7 +301,7 @@
               <div class="result-details" v-if="explanationResult">
                 <h3>影响因素分析</h3>
                 <div ref="shapChart" class="shap-chart"></div>
-                <h3>Top 3 影响因素</h3>
+                <h3>Top 10 影响因素</h3>
                 <el-table :data="explanationResult.top_factors" style="margin-top: 10px;">
                   <el-table-column prop="factor" label="因素"></el-table-column>
                   <el-table-column prop="importance" label="重要性">
@@ -323,8 +340,8 @@ export default {
       activeMenu: 'prediction',
       activeTab: 'single',
       user: {
-        username: 'admin',
-        role: 'admin'
+        username: '',
+        role: ''
       },
       selectedModel: 'random_forest',
       modelMap: {
@@ -372,6 +389,12 @@ export default {
       predictionResult: null,
       explanationResult: null,
       batchResults: [],
+      // 分页相关属性
+      pagination: {
+        currentPage: 1,
+        pageSize: 10,
+        total: 0
+      },
       historyResults: [
         {
           id: 1,
@@ -401,7 +424,35 @@ export default {
       fileList: []
     }
   },
+  mounted() {
+    // 从localStorage读取用户信息
+    this.loadUserInfo()
+  },
+  computed: {
+    // 计算分页后的批量预测结果
+    paginatedBatchResults() {
+      const start = (this.pagination.currentPage - 1) * this.pagination.pageSize
+      const end = start + this.pagination.pageSize
+      return this.batchResults.slice(start, end)
+    }
+  },
   methods: {
+    loadUserInfo() {
+      const userStr = localStorage.getItem('user')
+      if (userStr) {
+        try {
+          const userData = JSON.parse(userStr)
+          // 使用Vue的响应式方法更新整个user对象
+          this.user = {
+            username: userData.username || '未知用户',
+            role: userData.role || 'user'
+          }
+          console.log('用户信息已加载:', this.user)
+        } catch (error) {
+          console.error('解析用户信息失败:', error)
+        }
+      }
+    },
     handleLogout() {
       localStorage.removeItem('token')
       localStorage.removeItem('user')
@@ -554,29 +605,74 @@ export default {
         const factors = Object.keys(this.explanationResult.shap_values)
         const values = Object.values(this.explanationResult.shap_values)
         
+        // 确保因素和值的数量匹配
+        if (factors.length !== values.length) {
+          console.error('Factors and values length mismatch')
+          return
+        }
+        
+        // 按SHAP值绝对值排序，确保重要因素显示在顶部
+        const sortedData = factors
+          .map((factor, index) => ({ factor, value: values[index] }))
+          .sort((a, b) => Math.abs(b.value) - Math.abs(a.value))
+        
         shapChart.setOption({
           tooltip: {
             trigger: 'axis',
             axisPointer: {
               type: 'shadow'
+            },
+            formatter: function(params) {
+              return `${params.name}<br/>SHAP值: ${params.value.toFixed(3)}`
             }
           },
+          grid: {
+            left: '15%',
+            right: '10%',
+            bottom: '3%',
+            top: '3%',
+            containLabel: true
+          },
           xAxis: {
-            type: 'value'
+            type: 'value',
+            axisLabel: {
+              formatter: '{value}'
+            },
+            // 设置合理的范围，确保所有数据都能显示
+            min: function(value) {
+              return Math.min(-0.3, Math.floor(value.min - 0.1))
+            },
+            max: function(value) {
+              return Math.max(0.3, Math.ceil(value.max + 0.1))
+            }
           },
           yAxis: {
             type: 'category',
-            data: factors
+            data: sortedData.map(item => item.factor),
+            axisLabel: {
+              fontSize: 12,
+              interval: 0,
+              rotate: 0
+            }
           },
           series: [
             {
-              data: values.map(value => ({
-                value: value,
+              data: sortedData.map(item => ({
+                value: item.value,
                 itemStyle: {
-                  color: value > 0 ? '#f56c6c' : '#67c23a'
+                  color: item.value > 0 ? '#f56c6c' : '#67c23a'
                 }
               })),
-              type: 'bar'
+              type: 'bar',
+              barWidth: '60%',
+              label: {
+                show: true,
+                position: 'right',
+                formatter: function(params) {
+                  return params.value.toFixed(3)
+                },
+                fontSize: 11
+              }
             }
           ]
         })
@@ -618,6 +714,9 @@ export default {
           loadingMessage.close()
           if (response.data.status === 'success') {
             this.batchResults = response.data.results
+            // 更新分页信息
+            this.pagination.total = this.batchResults.length
+            this.pagination.currentPage = 1 // 重置到第一页
             if (response.data.spark_used) {
               this.$message.success(`批量预测完成，共处理 ${this.batchResults.length} 条记录 (使用Spark集群)`)
             } else {
@@ -632,6 +731,14 @@ export default {
           console.error('批量预测失败:', error)
           this.$message.error('批量预测失败，请重试')
         })
+    },
+    // 分页方法
+    handleSizeChange(size) {
+      this.pagination.pageSize = size
+      this.pagination.currentPage = 1 // 重置到第一页
+    },
+    handleCurrentChange(current) {
+      this.pagination.currentPage = current
     },
     viewPredictionDetail(row) {
       // 查看历史预测详情

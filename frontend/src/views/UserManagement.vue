@@ -29,6 +29,10 @@
             <el-icon><DataAnalysis /></el-icon>
             <span>模型预测</span>
           </el-menu-item>
+          <el-menu-item index="model-comparison" @click="$router.push('/model-comparison')">
+            <el-icon><DataLine /></el-icon>
+            <span>模型对比</span>
+          </el-menu-item>
           <el-menu-item index="intervention" @click="$router.push('/intervention')">
             <el-icon><MagicStick /></el-icon>
             <span>干预分析</span>
@@ -210,6 +214,8 @@ export default {
   mounted() {
     // 从localStorage读取用户信息
     this.loadUserInfo()
+    // 从后端API获取用户列表
+    this.fetchUsers()
   },
   methods: {
     loadUserInfo() {
@@ -217,12 +223,33 @@ export default {
       if (userStr) {
         try {
           const userData = JSON.parse(userStr)
-          this.user.username = userData.username || '未知用户'
-          this.user.role = userData.role || 'user'
+          // 使用Vue的响应式方法更新整个user对象
+          this.user = {
+            username: userData.username || '未知用户',
+            role: userData.role || 'user'
+          }
+          console.log('用户信息已加载:', this.user)
         } catch (error) {
           console.error('解析用户信息失败:', error)
         }
       }
+    },
+    fetchUsers() {
+      // 从后端API获取用户列表
+      axios.get('http://localhost:8000/api/user/users/', {
+        withCredentials: true // 携带cookie，使用session认证
+      })
+        .then(response => {
+          if (response.data.status === 'success') {
+            this.users = response.data.users
+          } else {
+            this.$message.error(response.data.message)
+          }
+        })
+        .catch(error => {
+          console.error('获取用户列表失败:', error)
+          this.$message.error('获取用户列表失败，请重试')
+        })
     },
     handleLogout() {
       localStorage.removeItem('token')
@@ -255,39 +282,48 @@ export default {
     addUser() {
       this.$refs.addForm.validate((valid) => {
         if (valid) {
-          // 添加新用户
-          const newUser = {
-            id: this.users.length + 1,
-            username: this.addForm.username,
-            email: this.addForm.email,
-            role: this.addForm.role,
-            department: this.addForm.department,
-            phone: this.addForm.phone,
-            created_at: new Date().toLocaleString(),
-            is_active: true
-          }
-          this.users.push(newUser)
-          this.$message.success('用户添加成功')
-          this.addDialogVisible = false
+          // 调用后端API添加用户
+          axios.post('http://localhost:8000/api/user/register/', this.addForm, {
+            withCredentials: true // 携带cookie，使用session认证
+          })
+            .then(response => {
+              if (response.data.status === 'success') {
+                this.$message.success('用户添加成功')
+                this.addDialogVisible = false
+                // 重新获取用户列表
+                this.fetchUsers()
+              } else {
+                this.$message.error(response.data.message)
+              }
+            })
+            .catch(error => {
+              console.error('添加用户失败:', error)
+              this.$message.error('添加用户失败，请重试')
+            })
         }
       })
     },
     updateUser() {
       this.$refs.editForm.validate((valid) => {
         if (valid) {
-          // 更新用户信息
-          const index = this.users.findIndex(user => user.id === this.editForm.id)
-          if (index !== -1) {
-            this.users[index] = {
-              ...this.users[index],
-              email: this.editForm.email,
-              role: this.editForm.role,
-              department: this.editForm.department,
-              phone: this.editForm.phone
-            }
-            this.$message.success('用户更新成功')
-            this.editDialogVisible = false
-          }
+          // 调用后端API更新用户
+          axios.post(`http://localhost:8000/api/user/users/${this.editForm.id}/update/`, this.editForm, {
+            withCredentials: true // 携带cookie，使用session认证
+          })
+            .then(response => {
+              if (response.data.status === 'success') {
+                this.$message.success('用户更新成功')
+                this.editDialogVisible = false
+                // 重新获取用户列表
+                this.fetchUsers()
+              } else {
+                this.$message.error(response.data.message)
+              }
+            })
+            .catch(error => {
+              console.error('更新用户失败:', error)
+              this.$message.error('更新用户失败，请重试')
+            })
         }
       })
     },
@@ -297,20 +333,59 @@ export default {
         cancelButtonText: '取消',
         type: 'warning'
       }).then(() => {
-        // 删除用户
-        this.users = this.users.filter(user => user.id !== id)
-        this.$message.success('删除成功')
+        // 调用后端API删除用户
+        axios.post(`http://localhost:8000/api/user/users/${id}/delete/`, {}, {
+          withCredentials: true // 携带cookie，使用session认证
+        })
+          .then(response => {
+            if (response.data.status === 'success') {
+              this.$message.success('删除成功')
+              // 重新获取用户列表
+              this.fetchUsers()
+            } else {
+              this.$message.error(response.data.message)
+            }
+          })
+          .catch(error => {
+            console.error('删除用户失败:', error)
+            this.$message.error('删除用户失败，请重试')
+          })
       }).catch(() => {
         this.$message.info('已取消删除')
       })
     },
     updateUserStatus(user) {
-      // 更新用户状态
-      const index = this.users.findIndex(u => u.id === user.id)
-      if (index !== -1) {
-        this.users[index].is_active = user.is_active
-        this.$message.success('用户状态更新成功')
+      // 调用后端API更新用户状态
+      const updateData = {
+        ...user,
+        is_active: user.is_active
       }
+      axios.post(`http://localhost:8000/api/user/users/${user.id}/update/`, updateData, {
+        withCredentials: true // 携带cookie，使用session认证
+      })
+        .then(response => {
+          if (response.data.status === 'success') {
+            this.$message.success('用户状态更新成功')
+            // 重新获取用户列表
+            this.fetchUsers()
+          } else {
+            this.$message.error(response.data.message)
+            // 恢复原状态
+            const index = this.users.findIndex(u => u.id === user.id)
+            if (index !== -1) {
+              this.users[index].is_active = !user.is_active
+            }
+          }
+        })
+        .catch(error => {
+          console.error('更新用户状态失败:', error)
+          this.$message.error('更新用户状态失败，请重试')
+          // 恢复原状态
+          const index = this.users.findIndex(u => u.id === user.id)
+          if (index !== -1) {
+            this.users[index].is_active = !user.is_active
+          }
+        })
     }
   }
 }
