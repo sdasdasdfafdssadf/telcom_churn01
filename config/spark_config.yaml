@@ -1,0 +1,97 @@
+# Spark集群配置
+spark:
+  # Spark Master地址
+  master: "spark://192.168.88.101:7077"
+  
+  # 应用名称
+  app_name: "TelcoChurnPrediction"
+  
+  # Executor配置
+  executor:
+    memory: "2g"
+    cores: 2
+  
+  # Driver配置
+  driver:
+    memory: "2g"
+  
+  # 网络配置
+  network:
+    timeout: "60s"
+    heartbeat_interval: "10s"
+  
+  # 自适应查询执行（AQE）配置
+  adaptive:
+    enabled: true
+    coalesce_partitions: true
+  
+  # 动态资源分配
+  dynamic_allocation:
+    enabled: false
+    min_executors: 1
+    max_executors: 4
+  
+  # 检查点目录
+  checkpoint_dir: "/tmp/spark-checkpoints"
+  
+  # Hive仓库目录
+  warehouse_dir: "/user/hive/warehouse"
+
+# Kafka配置
+kafka:
+  bootstrap_servers: "192.168.88.101:9092,192.168.88.102:9092,192.168.88.103:9092"
+  topic: "telco-customer-data"
+  
+  # 消费者配置
+  consumer:
+    group_id: "telco-prediction-group"
+    auto_offset_reset: "latest"
+    enable_auto_commit: true
+
+# HDFS配置
+hdfs:
+  namenode: "hdfs://192.168.88.101:9870"
+  data_path: "/user/telco/data"
+  model_path: "/user/telco/models"
+
+# Hive配置
+hive:
+  enabled: false
+  metastore_uris: "thrift://192.168.88.101:9083"
+
+# 模型配置
+model:
+  # 模型保存路径（本地）
+  local_save_path: "models/spark_model"
+  
+  # 模型保存路径（HDFS，用于集群ETL）
+  hdfs_save_path: "/user/telco/models"
+  
+  # 特征Pipeline保存路径（本地）
+  local_feature_pipeline_path: "models/feature_pipeline"
+  
+  # 特征Pipeline保存路径（HDFS，用于集群ETL）
+  hdfs_feature_pipeline_path: "/user/telco/feature_pipelines"
+  
+  # 模型类型：random_forest, logistic_regression, gbt
+  type: "random_forest"
+  
+  # 交叉验证折数
+  cv_folds: 3
+  
+  # 参数网格
+  param_grid:
+    random_forest:
+      numTrees: [50, 100]
+      maxDepth: [5, 10]
+    logistic_regression:
+      regParam: [0.01, 0.1]
+      elasticNetParam: [0.0, 0.5]
+
+# 日志配置
+logging:
+  level: "INFO"
+  format: "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+  
+  # 日志文件路径
+  file_path: "logs/spark_processing.log"

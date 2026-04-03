@@ -1,0 +1,73 @@
+import { createRouter, createWebHistory } from 'vue-router'
+import Login from '../views/Login.vue'
+import Register from '../views/Register.vue'
+import Dashboard from '../views/Dashboard.vue'
+import Prediction from '../views/Prediction.vue'
+import Intervention from '../views/Intervention.vue'
+import DataManagement from '../views/DataManagement.vue'
+import UserManagement from '../views/UserManagement.vue'
+import Profile from '../views/Profile.vue'
+
+const routes = [
+  {
+    path: '/',
+    redirect: '/login'
+  },
+  {
+    path: '/login',
+    name: 'Login',
+    component: Login
+  },
+  {
+    path: '/register',
+    name: 'Register',
+    component: Register
+  },
+  {
+    path: '/dashboard',
+    name: 'Dashboard',
+    component: Dashboard
+  },
+  {
+    path: '/prediction',
+    name: 'Prediction',
+    component: Prediction
+  },
+  {
+    path: '/intervention',
+    name: 'Intervention',
+    component: Intervention
+  },
+  {
+    path: '/data',
+    name: 'DataManagement',
+    component: DataManagement
+  },
+  {
+    path: '/users',
+    name: 'UserManagement',
+    component: UserManagement
+  },
+  {
+    path: '/profile',
+    name: 'Profile',
+    component: Profile
+  }
+]
+
+const router = createRouter({
+  history: createWebHistory(),
+  routes
+})
+
+// 路由守卫
+router.beforeEach((to, from, next) => {
+  const token = localStorage.getItem('token')
+  if (to.path !== '/login' && to.path !== '/register' && !token) {
+    next('/login')
+  } else {
+    next()
+  }
+})
+
+export default router
