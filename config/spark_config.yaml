@@ -1,97 +1,134 @@
-# Spark集群配置
-spark:
-  # Spark Master地址
-  master: "spark://192.168.88.101:7077"
-  
-  # 应用名称
-  app_name: "TelcoChurnPrediction"
-  
-  # Executor配置
-  executor:
-    memory: "2g"
-    cores: 2
-  
-  # Driver配置
-  driver:
-    memory: "2g"
-  
-  # 网络配置
-  network:
-    timeout: "60s"
-    heartbeat_interval: "10s"
-  
-  # 自适应查询执行（AQE）配置
-  adaptive:
+# Spark配置
+
+# 基本配置
+master: spark://192.168.88.101:7077
+app_name: TelcoChurnPrediction
+
+# 执行器配置
+executor:
+  memory: 2g
+  cores: 2
+  instances: 2
+
+# 驱动配置
+driver:
+  memory: 2g
+  max_result_size: 2g
+
+# 网络配置
+network:
+  timeout: 120s
+  heartbeat_interval: 30s
+  rpc_timeout: 60s
+  io_mode: NIO
+
+# 自适应执行
+adaptive:
+  enabled: true
+  coalesce_partitions: true
+  shuffle_target_partitions: 200
+  skewed_join_enabled: true
+  skewed_join_skewed_partition_factor: 5
+  skewed_join_skewed_partition_threshold_in_bytes: 64mb
+
+# 动态资源分配
+dynamic_allocation:
+  enabled: true
+  initial_executors: 2
+  min_executors: 2
+  max_executors: 4
+  scheduler_backlog_timeout: 30s
+  executor_idle_timeout: 60s
+
+# 存储配置
+storage:
+  memory_fraction: 0.6
+  memory_storage_rdd_1x_compressed: true
+  shuffle_spill_compress: true
+  shuffle_merger_fallback_threshold: 200
+
+# 序列化配置
+serializer:
+  class: org.apache.spark.serializer.KryoSerializer
+  registration_required: false
+  buffer_max_size: 64mb
+
+# 调度配置
+scheduler:
+  mode: FAIR
+  reactive: true
+  minRegisteredResourcesRatio: 0.8
+  maxRegisteredResourcesWaitingTime: 30s
+
+# SQL配置
+sql:
+  shuffle_partitions: 200
+  auto_broadcast_join_threshold: 10mb
+  adaptive.enabled: true
+  adaptive.shuffle.targetPostShuffleInputSize: 64mb
+  adaptive.localShuffleReader.enabled: true
+  join.preferSortMergeJoin: false
+  codegen.wholeStage.enabled: true
+  vectorizedReader.enabled: true
+  parquet.enableVectorizedReader: true
+
+# 执行配置
+execution:
+  arrow.enabled: true
+  python.worker.reuse: true
+  python.serializer: pickle
+  python.worker.memory: 1g
+
+# 安全配置
+security:
+  authentication: false
+  encryption: false
+
+# 监控配置
+monitoring:
+  ui:
     enabled: true
-    coalesce_partitions: true
-  
-  # 动态资源分配
-  dynamic_allocation:
-    enabled: false
-    min_executors: 1
-    max_executors: 4
-  
-  # 检查点目录
-  checkpoint_dir: "/tmp/spark-checkpoints"
-  
-  # Hive仓库目录
-  warehouse_dir: "/user/hive/warehouse"
+    port: 4040
+    reverseProxy: false
+  metrics:
+    enabled: true
+    reporter: console
 
-# Kafka配置
-kafka:
-  bootstrap_servers: "192.168.88.101:9092,192.168.88.102:9092,192.168.88.103:9092"
-  topic: "telco-customer-data"
-  
-  # 消费者配置
-  consumer:
-    group_id: "telco-prediction-group"
-    auto_offset_reset: "latest"
-    enable_auto_commit: true
-
-# HDFS配置
-hdfs:
-  namenode: "hdfs://192.168.88.101:9870"
-  data_path: "/user/telco/data"
-  model_path: "/user/telco/models"
-
-# Hive配置
-hive:
-  enabled: false
-  metastore_uris: "thrift://192.168.88.101:9083"
-
-# 模型配置
-model:
-  # 模型保存路径（本地）
-  local_save_path: "models/spark_model"
-  
-  # 模型保存路径（HDFS，用于集群ETL）
-  hdfs_save_path: "/user/telco/models"
-  
-  # 特征Pipeline保存路径（本地）
-  local_feature_pipeline_path: "models/feature_pipeline"
-  
-  # 特征Pipeline保存路径（HDFS，用于集群ETL）
-  hdfs_feature_pipeline_path: "/user/telco/feature_pipelines"
-  
-  # 模型类型：random_forest, logistic_regression, gbt
-  type: "random_forest"
-  
-  # 交叉验证折数
-  cv_folds: 3
-  
-  # 参数网格
-  param_grid:
-    random_forest:
-      numTrees: [50, 100]
-      maxDepth: [5, 10]
-    logistic_regression:
-      regParam: [0.01, 0.1]
-      elasticNetParam: [0.0, 0.5]
+# 检查点配置
+checkpoint:
+  dir: hdfs://192.168.88.101:9870/user/telco/checkpoints
+  interval: 10
 
 # 日志配置
 logging:
-  level: "INFO"
-  format: "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
-  
-  # 日志文件路径
-  file_path: "logs/spark_processing.log"
+  level: INFO
+  rolling:
+    enabled: true
+    maxSize: 100mb
+    maxFiles: 10
+
+# 资源配置
+resources:
+  discoveryPlugin: org.apache.spark.resource.ResourceDiscoveryPlugin
+  scheduling:
+    enabled: true
+
+# 故障恢复配置
+fault_recovery:
+  max_failures: 3
+  retry_interval: 5s
+
+# 批处理配置
+batch:
+  interval: 10s
+  latency: 1s
+
+# 流处理配置
+streaming:
+  backpressure:
+    enabled: true
+  batch_interval: 5s
+  receiver_max_rate: 1000
+  kafka:
+    max_rate_per_partition: 1000
+    consumer_poll_timeout_ms: 5000

@@ -39,6 +39,8 @@ class ModelVersion(models.Model):
     # 模型路径
     model_path = models.CharField(max_length=500, verbose_name='模型文件路径')
     pipeline_path = models.CharField(max_length=500, blank=True, verbose_name='特征工程Pipeline路径')
+    local_cache_path = models.CharField(max_length=500, blank=True, verbose_name='本地缓存路径')
+    hdfs_path = models.CharField(max_length=500, blank=True, verbose_name='HDFS存储路径')
     
     # 训练信息
     training_data_path = models.CharField(max_length=500, blank=True, verbose_name='训练数据路径')
@@ -96,6 +98,8 @@ class ModelVersion(models.Model):
             'status_display': self.get_status_display(),
             'model_path': self.model_path,
             'pipeline_path': self.pipeline_path,
+            'local_cache_path': self.local_cache_path,
+            'hdfs_path': self.hdfs_path,
             'training_data_path': self.training_data_path,
             'training_start_time': self.training_start_time.isoformat() if self.training_start_time else None,
             'training_end_time': self.training_end_time.isoformat() if self.training_end_time else None,

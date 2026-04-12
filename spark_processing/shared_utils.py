@@ -6,9 +6,15 @@
 """
 
 import logging
+import json
+from datetime import datetime
 from pyspark.sql import DataFrame
 from pyspark.sql.functions import col, when
-
+import os
+import pickle
+from pyspark.ml import PipelineModel, Pipeline
+from pyspark.ml.classification import RandomForestClassificationModel, LogisticRegressionModel, LinearSVCModel
+import json
 logger = logging.getLogger(__name__)
 
 
@@ -72,7 +78,6 @@ def ensure_directory(path: str):
     Args:
         path: 目录路径
     """
-    import os
     if not os.path.exists(path):
         os.makedirs(path)
         logger.info(f"创建目录: {path}")
@@ -86,6 +91,11 @@ def save_model(model, path: str):
         model: 模型对象
         path: 保存路径
     """
+    
+    
+    # 确保目录存在
+    ensure_directory(path)
+    
     try:
         # 尝试保存最佳模型，而不是整个CrossValidatorModel
         if hasattr(model, 'bestModel'):
@@ -95,9 +105,29 @@ def save_model(model, path: str):
         else:
             model.write().overwrite().save(path)
             logger.info(f"模型已保存到: {path}")
+        
+        # 同时保存模型元数据
+        metadata = {
+            'model_type': type(model).__name__,
+            'save_time': datetime.now().isoformat(),
+            'version': '1.0'
+        }
+        metadata_path = os.path.join(path, "metadata.json")
+        with open(metadata_path, 'w') as f:
+            json.dump(metadata, f, indent=2)
+        logger.info(f"模型元数据已保存到: {metadata_path}")
+        
     except Exception as e:
         logger.error(f"模型保存失败: {str(e)}")
-        logger.info("模型保存失败，但训练已完成。预测功能将使用内存中的模型。")
+        # 尝试使用pickle保存作为备用
+        try:
+            pickle_path = os.path.join(path, "model.pkl")
+            with open(pickle_path, 'wb') as f:
+                pickle.dump(model, f)
+            logger.info(f"模型已保存为pickle格式: {pickle_path}")
+        except Exception as pickle_e:
+            logger.error(f"Pickle保存也失败: {str(pickle_e)}")
+            logger.info("模型保存失败，但训练已完成。预测功能将使用内存中的模型。")
 
 
 def load_model(path: str):
@@ -110,26 +140,43 @@ def load_model(path: str):
     Returns:
         模型对象
     """
-    from pyspark.ml import PipelineModel
-    import os
-    import pickle
     
-    try:
-        model = PipelineModel.load(path)
-        logger.info(f"模型已加载从: {path}")
-        return model
-    except Exception as e:
-        logger.error(f"模型加载失败: {str(e)}")
-        # 尝试使用备用方法
-        pickle_path = os.path.join(path, "model.pkl")
-        if os.path.exists(pickle_path):
-            with open(pickle_path, 'rb') as f:
-                model = pickle.load(f)
-            logger.info(f"模型已从pickle加载: {pickle_path}")
-            return model
-        else:
-            logger.info("模型加载失败，建议重新训练模型。")
-            raise
+    # 检查路径是否存在
+    if not os.path.exists(path):
+        logger.error(f"模型路径不存在: {path}")
+        raise FileNotFoundError(f"模型路径不存在: {path}")
+    
+    # 尝试多种加载方法
+    load_methods = [
+        # 方法1: 尝试加载为PipelineModel
+        lambda: PipelineModel.load(path),
+        # 方法2: 尝试加载为具体的模型类型
+        lambda: RandomForestClassificationModel.load(path),
+        lambda: LogisticRegressionModel.load(path),
+        lambda: LinearSVCModel.load(path),
+        # 方法3: 尝试从pickle加载
+        lambda: pickle.load(open(os.path.join(path, "model.pkl"), 'rb')) if os.path.exists(os.path.join(path, "model.pkl")) else None
+    ]
+    
+    for i, load_method in enumerate(load_methods):
+        try:
+            model = load_method()
+            if model is not None:
+                logger.info(f"模型已加载从: {path}")
+                # 加载元数据
+                metadata_path = os.path.join(path, "metadata.json")
+                if os.path.exists(metadata_path):
+                    with open(metadata_path, 'r') as f:
+                        metadata = json.load(f)
+                    logger.info(f"模型元数据: {metadata}")
+                return model
+        except Exception as e:
+            logger.debug(f"加载方法 {i+1} 失败: {str(e)}")
+    
+    # 所有方法都失败
+    logger.error("所有模型加载方法都失败")
+    logger.info("模型加载失败，建议重新训练模型。")
+    raise Exception("无法加载模型，请检查模型路径和格式")
 
 
 def df_to_pandas(df):

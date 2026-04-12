@@ -1,361 +1,309 @@
 <template>
-  <div class="intervention-container">
-    <el-header>
-      <div class="header-left">
-        <h1>电信客户流失预测系统</h1>
-      </div>
-      <div class="header-right">
-        <el-dropdown>
-          <span class="user-info">
-            {{ user.username }} <el-icon><ArrowDown /></el-icon>
-          </span>
-          <template #dropdown>
-            <el-dropdown-menu>
-              <el-dropdown-item @click="$router.push('/profile')">个人资料</el-dropdown-item>
-              <el-dropdown-item @click="handleLogout">退出登录</el-dropdown-item>
-            </el-dropdown-menu>
-          </template>
-        </el-dropdown>
-      </div>
-    </el-header>
-    <el-container>
-      <el-aside width="200px">
-        <el-menu :default-active="activeMenu" class="sidebar-menu">
-          <el-menu-item index="dashboard" @click="$router.push('/dashboard')">
-            <el-icon><House /></el-icon>
-            <span>首页</span>
-          </el-menu-item>
-          <el-menu-item index="prediction" @click="$router.push('/prediction')">
-            <el-icon><DataAnalysis /></el-icon>
-            <span>模型预测</span>
-          </el-menu-item>
-          <el-menu-item index="model-comparison" @click="$router.push('/model-comparison')">
-            <el-icon><DataLine /></el-icon>
-            <span>模型对比</span>
-          </el-menu-item>
-          <el-menu-item index="intervention">
-            <el-icon><MagicStick /></el-icon>
-            <span>干预分析</span>
-          </el-menu-item>
-          <el-menu-item index="data" @click="$router.push('/data')">
-            <el-icon><Collection /></el-icon>
-            <span>数据管理</span>
-          </el-menu-item>
-          <el-menu-item index="users" @click="$router.push('/users')" v-if="user.role === 'admin'">
-            <el-icon><UserFilled /></el-icon>
-            <span>用户管理</span>
-          </el-menu-item>
-        </el-menu>
-      </el-aside>
-      <el-main>
-        <div class="intervention-content">
-          <el-card>
-            <template #header>
-              <div class="card-header">
-                <el-icon><MagicStick /></el-icon>
-                <span>干预分析</span>
-              </div>
-            </template>
-            <el-form :model="interventionForm" ref="interventionForm" label-width="120px">
-              <el-form-item label="客户ID">
-                <el-input v-model="interventionForm.customer_id" placeholder="客户ID" readonly></el-input>
-              </el-form-item>
-              <el-form-item label="当前流失概率">
-                <el-input v-model="interventionForm.original_probability" type="number" readonly></el-input>
-              </el-form-item>
-              <el-form-item label="干预措施">
-                <el-select v-model="interventionForm.actions" multiple placeholder="请选择干预措施" style="width: 100%;">
-                  <el-option label="提供合约续订折扣" value="提供合约续订折扣"></el-option>
-                  <el-option label="提供免费技术支持" value="提供免费技术支持"></el-option>
-                  <el-option label="免费升级网速" value="免费升级网速"></el-option>
-                  <el-option label="个性化优惠活动" value="个性化优惠活动"></el-option>
-                  <el-option label="改进网络质量" value="改进网络质量"></el-option>
-                  <el-option label="优化客服体验" value="优化客服体验"></el-option>
-                  <el-option label="提高账单准确性" value="提高账单准确性"></el-option>
-                  <el-option label="减少投诉处理时间" value="减少投诉处理时间"></el-option>
-                  <el-option label="提供家庭套餐优惠" value="提供家庭套餐优惠"></el-option>
-                  <el-option label="增加服务使用频率" value="增加服务使用频率"></el-option>
-                  <el-option label="优化支付方式" value="优化支付方式"></el-option>
-                  <el-option label="针对年轻客户的优惠" value="针对年轻客户的优惠"></el-option>
-                  <el-option label="针对农村地区的服务优化" value="针对农村地区的服务优化"></el-option>
-                  <el-option label="鼓励升级行为" value="鼓励升级行为"></el-option>
-                  <el-option label="提供设备保护服务" value="提供设备保护服务"></el-option>
-                  <el-option label="提供在线安全服务" value="提供在线安全服务"></el-option>
-                </el-select>
-              </el-form-item>
-              <el-form-item label="干预成本（元）">
-                <el-input v-model.number="interventionForm.cost" type="number" placeholder="请输入干预成本"></el-input>
-              </el-form-item>
-              <el-form-item label="客户终身价值（元）">
-                <el-input v-model.number="interventionForm.lifetime_value" type="number" placeholder="请输入客户终身价值"></el-input>
-              </el-form-item>
-              <el-form-item label="预算限制（元）">
-                <el-input v-model.number="interventionForm.budget" type="number" placeholder="请输入预算限制"></el-input>
-              </el-form-item>
-              <el-form-item>
-                <el-button type="primary" @click="handleSimulate">模拟干预效果</el-button>
-                <el-button type="success" @click="handleRecommend">智能推荐干预方案</el-button>
-                <el-button @click="resetForm">重置</el-button>
-              </el-form-item>
-            </el-form>
-          </el-card>
+  <div class="intervention-content">
+    <el-card>
+      <template #header>
+        <div class="card-header">
+          <el-icon><MagicStick /></el-icon>
+          <span>干预分析</span>
+        </div>
+      </template>
+      <el-form :model="interventionForm" ref="interventionForm" label-width="120px">
+        <el-form-item label="客户ID">
+          <el-input v-model="interventionForm.customer_id" placeholder="客户ID" readonly></el-input>
+        </el-form-item>
+        <el-form-item label="当前流失概率">
+          <el-input v-model="interventionForm.original_probability" type="number" readonly></el-input>
+        </el-form-item>
+        <el-form-item label="干预措施">
+          <el-select v-model="interventionForm.actions" multiple placeholder="请选择干预措施" style="width: 100%;">
+            <el-option label="提供合约续订折扣" value="提供合约续订折扣"></el-option>
+            <el-option label="提供免费技术支持" value="提供免费技术支持"></el-option>
+            <el-option label="免费升级网速" value="免费升级网速"></el-option>
+            <el-option label="个性化优惠活动" value="个性化优惠活动"></el-option>
+            <el-option label="改进网络质量" value="改进网络质量"></el-option>
+            <el-option label="优化客服体验" value="优化客服体验"></el-option>
+            <el-option label="提高账单准确性" value="提高账单准确性"></el-option>
+            <el-option label="减少投诉处理时间" value="减少投诉处理时间"></el-option>
+            <el-option label="提供家庭套餐优惠" value="提供家庭套餐优惠"></el-option>
+            <el-option label="增加服务使用频率" value="增加服务使用频率"></el-option>
+            <el-option label="优化支付方式" value="优化支付方式"></el-option>
+            <el-option label="针对年轻客户的优惠" value="针对年轻客户的优惠"></el-option>
+            <el-option label="针对农村地区的服务优化" value="针对农村地区的服务优化"></el-option>
+            <el-option label="鼓励升级行为" value="鼓励升级行为"></el-option>
+            <el-option label="提供设备保护服务" value="提供设备保护服务"></el-option>
+            <el-option label="提供在线安全服务" value="提供在线安全服务"></el-option>
+          </el-select>
+        </el-form-item>
+        <el-form-item label="干预成本（元）">
+          <el-input v-model.number="interventionForm.cost" type="number" placeholder="请输入干预成本"></el-input>
+        </el-form-item>
+        <el-form-item label="客户终身价值（元）">
+          <el-input v-model.number="interventionForm.lifetime_value" type="number" placeholder="请输入客户终身价值"></el-input>
+        </el-form-item>
+        <el-form-item label="预算限制（元）">
+          <el-input v-model.number="interventionForm.budget" type="number" placeholder="请输入预算限制"></el-input>
+        </el-form-item>
+        <el-form-item>
+          <el-button type="primary" @click="handleSimulate">模拟干预效果</el-button>
+          <el-button type="success" @click="handleRecommend">智能推荐干预方案</el-button>
+          <el-button @click="resetForm">重置</el-button>
+        </el-form-item>
+      </el-form>
+    </el-card>
 
-          <!-- 智能推荐结果卡片 -->
-          <el-card v-if="recommendationResult" style="margin-top: 20px;">
-            <template #header>
-              <div class="card-header">
-                <el-icon><Star /></el-icon>
-                <span>智能干预推荐方案</span>
-                <el-tag v-if="recommendationResult.best_recommendation" type="success" style="margin-left: 10px;">
-                  最优推荐
-                </el-tag>
-                <el-button 
-                  type="text" 
-                  @click="toggleRecommendation" 
-                  style="margin-left: auto;"
+    <!-- 智能推荐结果卡片 -->
+    <el-card v-if="recommendationResult" style="margin-top: 20px;">
+      <template #header>
+        <div class="card-header">
+          <el-icon><Star /></el-icon>
+          <span>智能干预推荐方案</span>
+          <el-tag v-if="recommendationResult.best_recommendation" type="success" style="margin-left: 10px;">
+            最优推荐
+          </el-tag>
+          <el-button 
+            type="text" 
+            @click="toggleRecommendation" 
+            style="margin-left: auto;"
+          >
+            <el-icon v-if="recommendationExpanded"><ArrowUp /></el-icon>
+            <el-icon v-else><ArrowDown /></el-icon>
+            {{ recommendationExpanded ? '收起' : '展开' }}
+          </el-button>
+        </div>
+      </template>
+      <div v-if="recommendationExpanded" class="recommendation-content">
+        <!-- 最优推荐方案 -->
+        <div v-if="recommendationResult.best_recommendation" class="best-recommendation">
+          <h3 class="section-title">🏆 最优推荐方案</h3>
+          <el-card class="best-scenario-card" shadow="hover">
+            <div class="scenario-header">
+              <span class="scenario-name">{{ recommendationResult.best_recommendation.name }}</span>
+              <el-tag type="success">综合评分: {{ (recommendationResult.best_recommendation.score * 100).toFixed(1) }}分</el-tag>
+            </div>
+            <div class="scenario-details">
+              <el-row :gutter="20">
+                <el-col :span="6">
+                  <div class="metric-item">
+                    <div class="metric-label">总成本</div>
+                    <div class="metric-value">¥{{ recommendationResult.best_recommendation.total_cost }}</div>
+                  </div>
+                </el-col>
+                <el-col :span="6">
+                  <div class="metric-item">
+                    <div class="metric-label">风险降低</div>
+                    <div class="metric-value success">{{ (recommendationResult.best_recommendation.risk_reduction * 100).toFixed(1) }}%</div>
+                  </div>
+                </el-col>
+                <el-col :span="6">
+                  <div class="metric-item">
+                    <div class="metric-label">预期收益</div>
+                    <div class="metric-value success">¥{{ recommendationResult.best_recommendation.expected_benefit.toFixed(0) }}</div>
+                  </div>
+                </el-col>
+                <el-col :span="6">
+                  <div class="metric-item">
+                    <div class="metric-label">ROI</div>
+                    <div class="metric-value" :class="recommendationResult.best_recommendation.roi > 0 ? 'success' : 'danger'">
+                      {{ (recommendationResult.best_recommendation.roi * 100).toFixed(1) }}%
+                    </div>
+                  </div>
+                </el-col>
+              </el-row>
+              <div class="interventions-list">
+                <h4>包含的干预措施：</h4>
+                <el-tag 
+                  v-for="(intervention, idx) in recommendationResult.best_recommendation.interventions" 
+                  :key="idx"
+                  style="margin: 5px;"
+                  effect="dark"
                 >
-                  <el-icon v-if="recommendationExpanded"><ArrowUp /></el-icon>
-                  <el-icon v-else><ArrowDown /></el-icon>
-                  {{ recommendationExpanded ? '收起' : '展开' }}
-                </el-button>
+                  {{ intervention.name }} (¥{{ intervention.cost }})
+                </el-tag>
               </div>
-            </template>
-            <div v-if="recommendationExpanded" class="recommendation-content">
-              <!-- 最优推荐方案 -->
-              <div v-if="recommendationResult.best_recommendation" class="best-recommendation">
-                <h3 class="section-title">🏆 最优推荐方案</h3>
-                <el-card class="best-scenario-card" shadow="hover">
-                  <div class="scenario-header">
-                    <span class="scenario-name">{{ recommendationResult.best_recommendation.name }}</span>
-                    <el-tag type="success">综合评分: {{ (recommendationResult.best_recommendation.score * 100).toFixed(1) }}分</el-tag>
-                  </div>
-                  <div class="scenario-details">
-                    <el-row :gutter="20">
-                      <el-col :span="6">
-                        <div class="metric-item">
-                          <div class="metric-label">总成本</div>
-                          <div class="metric-value">¥{{ recommendationResult.best_recommendation.total_cost }}</div>
-                        </div>
-                      </el-col>
-                      <el-col :span="6">
-                        <div class="metric-item">
-                          <div class="metric-label">风险降低</div>
-                          <div class="metric-value success">{{ (recommendationResult.best_recommendation.risk_reduction * 100).toFixed(1) }}%</div>
-                        </div>
-                      </el-col>
-                      <el-col :span="6">
-                        <div class="metric-item">
-                          <div class="metric-label">预期收益</div>
-                          <div class="metric-value success">¥{{ recommendationResult.best_recommendation.expected_benefit.toFixed(0) }}</div>
-                        </div>
-                      </el-col>
-                      <el-col :span="6">
-                        <div class="metric-item">
-                          <div class="metric-label">ROI</div>
-                          <div class="metric-value" :class="recommendationResult.best_recommendation.roi > 0 ? 'success' : 'danger'">
-                            {{ (recommendationResult.best_recommendation.roi * 100).toFixed(1) }}%
-                          </div>
-                        </div>
-                      </el-col>
-                    </el-row>
-                    <div class="interventions-list">
-                      <h4>包含的干预措施：</h4>
-                      <el-tag 
-                        v-for="(intervention, idx) in recommendationResult.best_recommendation.interventions" 
-                        :key="idx"
-                        style="margin: 5px;"
-                        effect="dark"
-                      >
-                        {{ intervention.name }} (¥{{ intervention.cost }})
-                      </el-tag>
-                    </div>
-                    <div v-if="recommendationResult.best_recommendation.synergy_bonus !== 0" class="synergy-info">
-                      <el-alert
-                        :title="`协同效应: ${recommendationResult.best_recommendation.synergy_bonus > 0 ? '+' : ''}${(recommendationResult.best_recommendation.synergy_bonus * 100).toFixed(1)}%`"
-                        :type="recommendationResult.best_recommendation.synergy_bonus > 0 ? 'success' : 'info'"
-                        :closable="false"
-                        style="margin-top: 10px;"
-                      />
-                    </div>
-                  </div>
-                </el-card>
-              </div>
-
-              <!-- 方案对比图表 -->
-              <div class="comparison-charts" style="margin-top: 30px;">
-                <h3 class="section-title">📊 方案对比分析</h3>
-                <el-row :gutter="20">
-                  <el-col :span="12">
-                    <div class="chart-section">
-                      <h4>成本与收益对比</h4>
-                      <div ref="costBenefitChart" class="chart"></div>
-                    </div>
-                  </el-col>
-                  <el-col :span="12">
-                    <div class="chart-section">
-                      <h4>风险降低效果对比</h4>
-                      <div ref="riskReductionChart" class="chart"></div>
-                    </div>
-                  </el-col>
-                </el-row>
-                <el-row :gutter="20" style="margin-top: 20px;">
-                  <el-col :span="12">
-                    <div class="chart-section">
-                      <h4>ROI对比</h4>
-                      <div ref="roiComparisonChart" class="chart"></div>
-                    </div>
-                  </el-col>
-                  <el-col :span="12">
-                    <div class="chart-section">
-                      <h4>综合评分对比</h4>
-                      <div ref="scoreComparisonChart" class="chart"></div>
-                    </div>
-                  </el-col>
-                </el-row>
-              </div>
-
-              <!-- 所有方案列表 -->
-              <div class="all-scenarios" style="margin-top: 30px;">
-                <h3 class="section-title">📋 所有推荐方案</h3>
-                <el-collapse>
-                  <el-collapse-item 
-                    v-for="(scenario, index) in recommendationResult.combination_scenarios" 
-                    :key="index"
-                    :title="`${index + 1}. ${scenario.name} (评分: ${(scenario.score * 100).toFixed(1)}分)`"
-                  >
-                    <div class="scenario-info">
-                      <el-descriptions :column="3" border>
-                        <el-descriptions-item label="总成本">¥{{ scenario.total_cost }}</el-descriptions-item>
-                        <el-descriptions-item label="风险降低">{{ (scenario.risk_reduction * 100).toFixed(1) }}%</el-descriptions-item>
-                        <el-descriptions-item label="最终流失概率">{{ (scenario.final_probability * 100).toFixed(1) }}%</el-descriptions-item>
-                        <el-descriptions-item label="预期收益">¥{{ scenario.expected_benefit.toFixed(0) }}</el-descriptions-item>
-                        <el-descriptions-item label="ROI">{{ (scenario.roi * 100).toFixed(1) }}%</el-descriptions-item>
-                        <el-descriptions-item label="协同效应">{{ scenario.synergy_bonus ? (scenario.synergy_bonus * 100).toFixed(1) : 0 }}%</el-descriptions-item>
-                      </el-descriptions>
-                      <div class="interventions-tags" style="margin-top: 10px;">
-                        <span style="margin-right: 10px;">干预措施:</span>
-                        <el-tag 
-                          v-for="(intervention, idx) in scenario.interventions" 
-                          :key="idx"
-                          size="small"
-                          style="margin: 2px;"
-                        >
-                          {{ intervention.name }}
-                        </el-tag>
-                      </div>
-                    </div>
-                  </el-collapse-item>
-                </el-collapse>
-              </div>
-            </div>
-            <div v-else class="collapsed-message">
-              <el-empty description="点击展开查看智能干预推荐方案" />
-            </div>
-          </el-card>
-          <el-card v-if="simulationResult" style="margin-top: 20px;">
-            <template #header>
-              <div class="card-header">
-                <el-icon><Success /></el-icon>
-                <span>干预效果分析</span>
-              </div>
-            </template>
-            <div class="simulation-result">
-              <!-- 核心指标卡片 -->
-              <el-row :gutter="20" style="margin-bottom: 30px;">
-                <el-col :span="8">
-                  <el-card class="metric-card">
-                    <template #header>
-                      <div class="metric-header">
-                        <el-icon><Warning /></el-icon>
-                        <span>干预前流失概率</span>
-                      </div>
-                    </template>
-                    <div class="metric-value original">{{ (simulationResult.original_probability * 100).toFixed(2) }}%</div>
-                  </el-card>
-                </el-col>
-                <el-col :span="8">
-                  <el-card class="metric-card">
-                    <template #header>
-                      <div class="metric-header">
-                        <el-icon><Success /></el-icon>
-                        <span>干预后流失概率</span>
-                      </div>
-                    </template>
-                    <div class="metric-value simulated">{{ (simulationResult.simulated_probability * 100).toFixed(2) }}%</div>
-                  </el-card>
-                </el-col>
-                <el-col :span="8">
-                  <el-card class="metric-card">
-                    <template #header>
-                      <div class="metric-header">
-                        <el-icon><TrendCharts /></el-icon>
-                        <span>风险降低</span>
-                      </div>
-                    </template>
-                    <div class="metric-value reduction">{{ Math.abs(simulationResult.intervention_effect * 100).toFixed(2) }}%</div>
-                  </el-card>
-                </el-col>
-              </el-row>
-              
-              <!-- 可视化图表区域 -->
-              <el-row :gutter="20" style="margin-bottom: 30px;">
-                <el-col :span="12">
-                  <div class="chart-section">
-                    <h3>流失概率对比</h3>
-                    <div ref="probabilityChart" class="chart"></div>
-                  </div>
-                </el-col>
-                <el-col :span="12">
-                  <div class="chart-section">
-                    <h3>风险降低趋势</h3>
-                    <div ref="reductionChart" class="chart"></div>
-                  </div>
-                </el-col>
-              </el-row>
-              
-              <el-row :gutter="20" style="margin-bottom: 30px;">
-                <el-col :span="12">
-                  <div class="chart-section">
-                    <h3>ROI分析</h3>
-                    <div ref="roiChart" class="chart"></div>
-                  </div>
-                </el-col>
-                <el-col :span="12">
-                  <div class="chart-section">
-                    <h3>干预措施效果对比</h3>
-                    <div ref="actionChart" class="chart"></div>
-                  </div>
-                </el-col>
-              </el-row>
-              
-              <!-- 详细数据表格 -->
-              <div class="result-details">
-                <h3>ROI分析详情</h3>
-                <el-table :data="roiData" style="margin-top: 10px; margin-bottom: 20px;">
-                  <el-table-column prop="item" label="项目"></el-table-column>
-                  <el-table-column prop="value" label="数值"></el-table-column>
-                </el-table>
-                
-                <h3>推荐干预措施</h3>
-                <el-table :data="simulationResult.recommended_actions" style="margin-top: 10px; margin-bottom: 20px;">
-                  <el-table-column prop="action" label="措施"></el-table-column>
-                  <el-table-column prop="cost" label="成本（元）"></el-table-column>
-                  <el-table-column prop="expected_impact" label="预期影响">
-                    <template #default="scope">
-                      {{ (scope.row.expected_impact * 100).toFixed(2) }}%
-                    </template>
-                  </el-table-column>
-                </el-table>
-                
-                <el-button type="primary" @click="executeIntervention" style="margin-top: 20px;">
-                  执行干预措施
-                </el-button>
+              <div v-if="recommendationResult.best_recommendation.synergy_bonus !== 0" class="synergy-info">
+                <el-alert
+                  :title="`协同效应: ${recommendationResult.best_recommendation.synergy_bonus > 0 ? '+' : ''}${(recommendationResult.best_recommendation.synergy_bonus * 100).toFixed(1)}%`"
+                  :type="recommendationResult.best_recommendation.synergy_bonus > 0 ? 'success' : 'info'"
+                  :closable="false"
+                  style="margin-top: 10px;"
+                />
               </div>
             </div>
           </el-card>
         </div>
-      </el-main>
-    </el-container>
+
+        <!-- 方案对比图表 -->
+        <div class="comparison-charts" style="margin-top: 30px;">
+          <h3 class="section-title">📊 方案对比分析</h3>
+          <el-row :gutter="20">
+            <el-col :span="12">
+              <div class="chart-section">
+                <h4>成本与收益对比</h4>
+                <div ref="costBenefitChart" class="chart"></div>
+              </div>
+            </el-col>
+            <el-col :span="12">
+              <div class="chart-section">
+                <h4>风险降低效果对比</h4>
+                <div ref="riskReductionChart" class="chart"></div>
+              </div>
+            </el-col>
+          </el-row>
+          <el-row :gutter="20" style="margin-top: 20px;">
+            <el-col :span="12">
+              <div class="chart-section">
+                <h4>ROI对比</h4>
+                <div ref="roiComparisonChart" class="chart"></div>
+              </div>
+            </el-col>
+            <el-col :span="12">
+              <div class="chart-section">
+                <h4>综合评分对比</h4>
+                <div ref="scoreComparisonChart" class="chart"></div>
+              </div>
+            </el-col>
+          </el-row>
+        </div>
+
+        <!-- 所有方案列表 -->
+        <div class="all-scenarios" style="margin-top: 30px;">
+          <h3 class="section-title">📋 所有推荐方案</h3>
+          <el-collapse>
+            <el-collapse-item 
+              v-for="(scenario, index) in recommendationResult.combination_scenarios" 
+              :key="index"
+              :title="`${index + 1}. ${scenario.name} (评分: ${(scenario.score * 100).toFixed(1)}分)`"
+            >
+              <div class="scenario-info">
+                <el-descriptions :column="3" border>
+                  <el-descriptions-item label="总成本">¥{{ scenario.total_cost }}</el-descriptions-item>
+                  <el-descriptions-item label="风险降低">{{ (scenario.risk_reduction * 100).toFixed(1) }}%</el-descriptions-item>
+                  <el-descriptions-item label="最终流失概率">{{ (scenario.final_probability * 100).toFixed(1) }}%</el-descriptions-item>
+                  <el-descriptions-item label="预期收益">¥{{ scenario.expected_benefit.toFixed(0) }}</el-descriptions-item>
+                  <el-descriptions-item label="ROI">{{ (scenario.roi * 100).toFixed(1) }}%</el-descriptions-item>
+                  <el-descriptions-item label="协同效应">{{ scenario.synergy_bonus ? (scenario.synergy_bonus * 100).toFixed(1) : 0 }}%</el-descriptions-item>
+                </el-descriptions>
+                <div class="interventions-tags" style="margin-top: 10px;">
+                  <span style="margin-right: 10px;">干预措施:</span>
+                  <el-tag 
+                    v-for="(intervention, idx) in scenario.interventions" 
+                    :key="idx"
+                    size="small"
+                    style="margin: 2px;"
+                  >
+                    {{ intervention.name }}
+                  </el-tag>
+                </div>
+              </div>
+            </el-collapse-item>
+          </el-collapse>
+        </div>
+      </div>
+      <div v-else class="collapsed-message">
+        <el-empty description="点击展开查看智能干预推荐方案" />
+      </div>
+    </el-card>
+    <el-card v-if="simulationResult" style="margin-top: 20px;">
+      <template #header>
+        <div class="card-header">
+          <el-icon><Success /></el-icon>
+          <span>干预效果分析</span>
+        </div>
+      </template>
+      <div class="simulation-result">
+        <!-- 核心指标卡片 -->
+        <el-row :gutter="20" style="margin-bottom: 30px;">
+          <el-col :span="8">
+            <el-card class="metric-card">
+              <template #header>
+                <div class="metric-header">
+                  <el-icon><Warning /></el-icon>
+                  <span>干预前流失概率</span>
+                </div>
+              </template>
+              <div class="metric-value original">{{ (simulationResult.original_probability * 100).toFixed(2) }}%</div>
+            </el-card>
+          </el-col>
+          <el-col :span="8">
+            <el-card class="metric-card">
+              <template #header>
+                <div class="metric-header">
+                  <el-icon><Success /></el-icon>
+                  <span>干预后流失概率</span>
+                </div>
+              </template>
+              <div class="metric-value simulated">{{ (simulationResult.simulated_probability * 100).toFixed(2) }}%</div>
+            </el-card>
+          </el-col>
+          <el-col :span="8">
+            <el-card class="metric-card">
+              <template #header>
+                <div class="metric-header">
+                  <el-icon><TrendCharts /></el-icon>
+                  <span>风险降低</span>
+                </div>
+              </template>
+              <div class="metric-value reduction">{{ Math.abs(simulationResult.intervention_effect * 100).toFixed(2) }}%</div>
+            </el-card>
+          </el-col>
+        </el-row>
+        
+        <!-- 可视化图表区域 -->
+        <el-row :gutter="20" style="margin-bottom: 30px;">
+          <el-col :span="12">
+            <div class="chart-section">
+              <h3>流失概率对比</h3>
+              <div ref="probabilityChart" class="chart"></div>
+            </div>
+          </el-col>
+          <el-col :span="12">
+            <div class="chart-section">
+              <h3>风险降低趋势</h3>
+              <div ref="reductionChart" class="chart"></div>
+            </div>
+          </el-col>
+        </el-row>
+        
+        <el-row :gutter="20" style="margin-bottom: 30px;">
+          <el-col :span="12">
+            <div class="chart-section">
+              <h3>ROI分析</h3>
+              <div ref="roiChart" class="chart"></div>
+            </div>
+          </el-col>
+          <el-col :span="12">
+            <div class="chart-section">
+              <h3>干预措施效果对比</h3>
+              <div ref="actionChart" class="chart"></div>
+            </div>
+          </el-col>
+        </el-row>
+        
+        <!-- 详细数据表格 -->
+        <div class="result-details">
+          <h3>ROI分析详情</h3>
+          <el-table :data="roiData" style="margin-top: 10px; margin-bottom: 20px;">
+            <el-table-column prop="item" label="项目"></el-table-column>
+            <el-table-column prop="value" label="数值"></el-table-column>
+          </el-table>
+          
+          <h3>推荐干预措施</h3>
+          <el-table :data="simulationResult.recommended_actions" style="margin-top: 10px; margin-bottom: 20px;">
+            <el-table-column prop="action" label="措施"></el-table-column>
+            <el-table-column prop="cost" label="成本（元）"></el-table-column>
+            <el-table-column prop="expected_impact" label="预期影响">
+              <template #default="scope">
+                {{ (scope.row.expected_impact * 100).toFixed(2) }}%
+              </template>
+            </el-table-column>
+          </el-table>
+          
+          <el-button type="primary" @click="executeIntervention" style="margin-top: 20px;">
+            执行干预措施
+          </el-button>
+        </div>
+      </div>
+    </el-card>
   </div>
 </template>
 
@@ -372,11 +320,6 @@ export default {
   },
   data() {
     return {
-      activeMenu: 'intervention',
-      user: {
-        username: '',
-        role: ''
-      },
       interventionForm: {
         customer_id: 'C' + Math.floor(Math.random() * 100000),
         original_probability: 0.78,
@@ -394,8 +337,6 @@ export default {
     }
   },
   mounted() {
-    // 从localStorage读取用户信息
-    this.loadUserInfo()
     // 接收从预测页面传递的参数
     console.log('Route query:', this.$route.query)
     if (this.$route.query.customer_id) {
@@ -408,27 +349,6 @@ export default {
     }
   },
   methods: {
-    loadUserInfo() {
-      const userStr = localStorage.getItem('user')
-      if (userStr) {
-        try {
-          const userData = JSON.parse(userStr)
-          // 使用Vue的响应式方法更新整个user对象
-          this.user = {
-            username: userData.username || '未知用户',
-            role: userData.role || 'user'
-          }
-          console.log('用户信息已加载:', this.user)
-        } catch (error) {
-          console.error('解析用户信息失败:', error)
-        }
-      }
-    },
-    handleLogout() {
-      localStorage.removeItem('token')
-      localStorage.removeItem('user')
-      this.$router.push('/login')
-    },
     resetForm() {
       this.$refs.interventionForm.resetFields()
       this.simulationResult = null
@@ -1083,47 +1003,8 @@ export default {
 </script>
 
 <style scoped>
-.intervention-container {
-  height: 100vh;
-  display: flex;
-  flex-direction: column;
-}
-
-.el-header {
-  background-color: #fff;
-  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 0 20px;
-  height: 60px;
-}
-
-.header-left h1 {
-  font-size: 20px;
-  margin: 0;
-  color: #667eea;
-}
-
-.user-info {
-  display: flex;
-  align-items: center;
-  cursor: pointer;
-}
-
-.el-container {
-  flex: 1;
-  overflow: hidden;
-}
-
-.sidebar-menu {
-  height: 100%;
-  border-right: none;
-}
-
 .intervention-content {
-  padding: 20px;
-  overflow-y: auto;
+  padding: 0;
 }
 
 .card-header {

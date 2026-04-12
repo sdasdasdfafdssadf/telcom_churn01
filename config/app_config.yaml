@@ -1,0 +1,80 @@
+# 应用配置
+
+# 应用名称
+app_name: TelcoChurnPrediction
+
+# 环境
+environment: development  # development, staging, production
+
+# 服务器配置
+server:
+  host: 0.0.0.0
+  port: 8000
+  debug: true
+  allowed_hosts:
+    - localhost
+    - 127.0.0.1
+
+# 数据库配置
+database:
+  engine: django.db.backends.mysql
+  name: telcom_churn
+  user: root
+  password: 123456
+  host: localhost
+  port: 3306
+  options:
+    charset: utf8mb4
+    use_unicode: true
+
+# CORS配置
+cors:
+  allowed_origins:
+    - http://localhost:5174
+    - http://127.0.0.1:5174
+  allowed_methods:
+    - GET
+    - POST
+    - PUT
+    - DELETE
+    - OPTIONS
+  allowed_headers:
+    - Content-Type
+    - Authorization
+  allow_credentials: true
+
+# 日志配置
+logging:
+  level: INFO
+  format: "%(levelname)s %(asctime)s %(module)s %(message)s"
+  handlers:
+    - console
+
+# 安全配置
+security:
+  secret_key: "your-secret-key-here"
+  csrf_cookie_secure: false
+  session_cookie_secure: false
+  x_frame_options: SAMEORIGIN
+  content_security_policy: "default-src 'self'"
+
+# 任务配置
+task:
+  timeout: 3600  # 任务超时时间(秒)
+  max_retries: 3  # 最大重试次数
+  retry_delay: 10  # 重试延迟(秒)
+
+# 缓存配置
+cache:
+  backend: django.core.cache.backends.locmem.LocMemCache
+  timeout: 3600
+  prefix: telco_churn_
+
+# 上传配置
+upload:
+  max_size: 10485760  # 10MB
+  allowed_extensions:
+    - csv
+    - xlsx
+    - json
+  upload_dir: data/uploads

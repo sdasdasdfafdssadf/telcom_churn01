@@ -49,7 +49,7 @@ export default {
       this.$refs.loginForm.validate((valid) => {
         if (valid) {
           // 调用后端API登录
-          axios.post('http://localhost:8000/api/user/login/', this.loginForm, {
+          axios.post('/api/user/login/', this.loginForm, {
             withCredentials: true // 携带cookie，使用session认证
           })
             .then(response => {

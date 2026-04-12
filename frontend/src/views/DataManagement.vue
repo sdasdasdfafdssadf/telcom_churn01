@@ -1,160 +1,108 @@
 <template>
-  <div class="data-management-container">
-    <el-header>
-      <div class="header-left">
-        <h1>电信客户流失预测系统</h1>
-      </div>
-      <div class="header-right">
-        <el-dropdown>
-          <span class="user-info">
-            {{ user.username }} <el-icon><ArrowDown /></el-icon>
-          </span>
-          <template #dropdown>
-            <el-dropdown-menu>
-              <el-dropdown-item @click="$router.push('/profile')">个人资料</el-dropdown-item>
-              <el-dropdown-item @click="handleLogout">退出登录</el-dropdown-item>
-            </el-dropdown-menu>
-          </template>
-        </el-dropdown>
-      </div>
-    </el-header>
-    <el-container>
-      <el-aside width="200px">
-        <el-menu :default-active="activeMenu" class="sidebar-menu">
-          <el-menu-item index="dashboard" @click="$router.push('/dashboard')">
-            <el-icon><House /></el-icon>
-            <span>首页</span>
-          </el-menu-item>
-          <el-menu-item index="prediction" @click="$router.push('/prediction')">
-            <el-icon><DataAnalysis /></el-icon>
-            <span>模型预测</span>
-          </el-menu-item>
-          <el-menu-item index="model-comparison" @click="$router.push('/model-comparison')">
-            <el-icon><DataLine /></el-icon>
-            <span>模型对比</span>
-          </el-menu-item>
-          <el-menu-item index="intervention" @click="$router.push('/intervention')">
-            <el-icon><MagicStick /></el-icon>
-            <span>干预分析</span>
-          </el-menu-item>
-          <el-menu-item index="data">
-            <el-icon><Collection /></el-icon>
-            <span>数据管理</span>
-          </el-menu-item>
-          <el-menu-item index="users" @click="$router.push('/users')" v-if="user.role === 'admin'">
-            <el-icon><UserFilled /></el-icon>
-            <span>用户管理</span>
-          </el-menu-item>
-        </el-menu>
-      </el-aside>
-      <el-main>
-        <div class="data-content">
+  <div class="data-content">
+    <el-card>
+      <template #header>
+        <div class="card-header">
+          <el-icon><Collection /></el-icon>
+          <span>数据管理</span>
+        </div>
+      </template>
+      <el-tabs v-model="activeTab">
+        <el-tab-pane label="数据上传" name="upload">
+          <el-upload
+            class="upload-demo"
+            action="#"
+            :auto-upload="false"
+            :on-change="handleFileChange"
+            :file-list="fileList"
+            :limit="1"
+            accept=".csv,.parquet"
+          >
+            <el-button type="primary">选择文件</el-button>
+            <template #tip>
+              <div class="el-upload__tip">
+                请上传CSV或Parquet格式的数据文件
+              </div>
+            </template>
+          </el-upload>
+          <el-button type="primary" @click="handleUpload" style="margin-top: 10px;" :disabled="fileList.length === 0">上传数据</el-button>
+        </el-tab-pane>
+        <el-tab-pane label="数据列表" name="list">
+          <el-table :data="datasets" style="width: 100%">
+            <el-table-column prop="id" label="ID"></el-table-column>
+            <el-table-column prop="name" label="文件名"></el-table-column>
+            <el-table-column prop="records" label="记录数"></el-table-column>
+            <el-table-column prop="upload_date" label="上传日期"></el-table-column>
+            <el-table-column label="操作">
+              <template #default="scope">
+                <el-button size="small" @click="processData(scope.row.id)">处理</el-button>
+                <el-button size="small" type="danger" @click="deleteData(scope.row.id)">删除</el-button>
+                <el-button size="small" @click="viewData(scope.row)">查看内容</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+          <el-card v-if="selectedDataset" style="margin-top: 20px;">
+            <template #header>
+              <div class="card-header">
+                <el-icon><Document /></el-icon>
+                <span>{{ selectedDataset.name }} - 数据内容</span>
+              </div>
+            </template>
+            <div class="data-content-view">
+                <el-table :data="datasetContent" style="width: 100%" :max-height="400">
+                  <el-table-column v-for="(value, key) in datasetContent[0] || {}" :key="key" :prop="key" :label="key"></el-table-column>
+                </el-table>
+              <div class="pagination" style="margin-top: 10px; text-align: right;">
+                <el-pagination
+                  @size-change="handleSizeChange"
+                  @current-change="handleCurrentChange"
+                  :current-page="currentPage"
+                  :page-sizes="[2, 5, 10, 20]"
+                  :page-size="pageSize"
+                  layout="total, sizes, prev, pager, next, jumper"
+                  :total="totalItems"
+                ></el-pagination>
+              </div>
+            </div>
+          </el-card>
+        </el-tab-pane>
+        <el-tab-pane label="数据统计" name="stats">
           <el-card>
             <template #header>
               <div class="card-header">
-                <el-icon><Collection /></el-icon>
-                <span>数据管理</span>
+                <el-icon><DataAnalysis /></el-icon>
+                <span>数据统计</span>
               </div>
             </template>
-            <el-tabs v-model="activeTab">
-              <el-tab-pane label="数据上传" name="upload">
-                <el-upload
-                  class="upload-demo"
-                  action="#"
-                  :auto-upload="false"
-                  :on-change="handleFileChange"
-                  :file-list="fileList"
-                  :limit="1"
-                  accept=".csv,.parquet"
-                >
-                  <el-button type="primary">选择文件</el-button>
-                  <template #tip>
-                    <div class="el-upload__tip">
-                      请上传CSV或Parquet格式的数据文件
-                    </div>
-                  </template>
-                </el-upload>
-                <el-button type="primary" @click="handleUpload" style="margin-top: 10px;" :disabled="fileList.length === 0">上传数据</el-button>
-              </el-tab-pane>
-              <el-tab-pane label="数据列表" name="list">
-                <el-table :data="datasets" style="width: 100%">
-                  <el-table-column prop="id" label="ID"></el-table-column>
-                  <el-table-column prop="name" label="文件名"></el-table-column>
-                  <el-table-column prop="records" label="记录数"></el-table-column>
-                  <el-table-column prop="upload_date" label="上传日期"></el-table-column>
-                  <el-table-column label="操作">
-                    <template #default="scope">
-                      <el-button size="small" @click="processData(scope.row.id)">处理</el-button>
-                      <el-button size="small" type="danger" @click="deleteData(scope.row.id)">删除</el-button>
-                      <el-button size="small" @click="viewData(scope.row)">查看内容</el-button>
-                    </template>
-                  </el-table-column>
-                </el-table>
-                <el-card v-if="selectedDataset" style="margin-top: 20px;">
-                  <template #header>
-                    <div class="card-header">
-                      <el-icon><Document /></el-icon>
-                      <span>{{ selectedDataset.name }} - 数据内容</span>
-                    </div>
-                  </template>
-                  <div class="data-content-view">
-                      <el-table :data="datasetContent" style="width: 100%" :max-height="400">
-                        <el-table-column v-for="(value, key) in datasetContent[0] || {}" :key="key" :prop="key" :label="key"></el-table-column>
-                      </el-table>
-                    <div class="pagination" style="margin-top: 10px; text-align: right;">
-                      <el-pagination
-                        @size-change="handleSizeChange"
-                        @current-change="handleCurrentChange"
-                        :current-page="currentPage"
-                        :page-sizes="[2, 5, 10, 20]"
-                        :page-size="pageSize"
-                        layout="total, sizes, prev, pager, next, jumper"
-                        :total="totalItems"
-                      ></el-pagination>
-                    </div>
+            <div class="stats-container">
+              <el-row :gutter="20">
+                <el-col :span="8">
+                  <div class="stat-item">
+                    <div class="stat-label">总客户数</div>
+                    <div class="stat-value">{{ stats.total_customers }}</div>
                   </div>
-                </el-card>
-              </el-tab-pane>
-              <el-tab-pane label="数据统计" name="stats">
-                <el-card>
-                  <template #header>
-                    <div class="card-header">
-                      <el-icon><DataAnalysis /></el-icon>
-                      <span>数据统计</span>
-                    </div>
-                  </template>
-                  <div class="stats-container">
-                    <el-row :gutter="20">
-                      <el-col :span="8">
-                        <div class="stat-item">
-                          <div class="stat-label">总客户数</div>
-                          <div class="stat-value">{{ stats.total_customers }}</div>
-                        </div>
-                      </el-col>
-                      <el-col :span="8">
-                        <div class="stat-item">
-                          <div class="stat-label">流失率</div>
-                          <div class="stat-value danger">{{ (stats.churn_rate * 100).toFixed(2) }}%</div>
-                        </div>
-                      </el-col>
-                      <el-col :span="8">
-                        <div class="stat-item">
-                          <div class="stat-label">平均月消费</div>
-                          <div class="stat-value">¥{{ stats.average_monthly_charges.toFixed(2) }}</div>
-                        </div>
-                      </el-col>
-                    </el-row>
-                    <div class="chart-container" style="margin-top: 20px;">
-                      <div ref="contractChart" class="chart"></div>
-                    </div>
+                </el-col>
+                <el-col :span="8">
+                  <div class="stat-item">
+                    <div class="stat-label">流失率</div>
+                    <div class="stat-value danger">{{ (stats.churn_rate * 100).toFixed(2) }}%</div>
                   </div>
-                </el-card>
-              </el-tab-pane>
-            </el-tabs>
+                </el-col>
+                <el-col :span="8">
+                  <div class="stat-item">
+                    <div class="stat-label">平均月消费</div>
+                    <div class="stat-value">¥{{ stats.average_monthly_charges.toFixed(2) }}</div>
+                  </div>
+                </el-col>
+              </el-row>
+              <div class="chart-container" style="margin-top: 20px;">
+                <div ref="contractChart" class="chart"></div>
+              </div>
+            </div>
           </el-card>
-        </div>
-      </el-main>
-    </el-container>
+        </el-tab-pane>
+      </el-tabs>
+    </el-card>
   </div>
 </template>
 
@@ -166,12 +114,7 @@ export default {
   name: 'DataManagement',
   data() {
     return {
-      activeMenu: 'data',
       activeTab: 'upload',
-      user: {
-        username: '',
-        role: ''
-      },
       datasets: [],
       fileList: [],
       stats: {
@@ -192,8 +135,6 @@ export default {
     }
   },
   mounted() {
-    // 从localStorage读取用户信息
-    this.loadUserInfo()
     // 获取数据列表
     this.fetchDatasets()
     // 初始时如果当前是stats标签页，则初始化图表
@@ -220,27 +161,6 @@ export default {
     }
   },
   methods: {
-    loadUserInfo() {
-      const userStr = localStorage.getItem('user')
-      if (userStr) {
-        try {
-          const userData = JSON.parse(userStr)
-          // 使用Vue的响应式方法更新整个user对象
-          this.user = {
-            username: userData.username || '未知用户',
-            role: userData.role || 'user'
-          }
-          console.log('用户信息已加载:', this.user)
-        } catch (error) {
-          console.error('解析用户信息失败:', error)
-        }
-      }
-    },
-    handleLogout() {
-      localStorage.removeItem('token')
-      localStorage.removeItem('user')
-      this.$router.push('/login')
-    },
     handleFileChange(file, fileList) {
       console.log('文件选择:', file)
       this.fileList = fileList
@@ -440,47 +360,8 @@ export default {
 </script>
 
 <style scoped>
-.data-management-container {
-  height: 100vh;
-  display: flex;
-  flex-direction: column;
-}
-
-.el-header {
-  background-color: #fff;
-  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 0 20px;
-  height: 60px;
-}
-
-.header-left h1 {
-  font-size: 20px;
-  margin: 0;
-  color: #667eea;
-}
-
-.user-info {
-  display: flex;
-  align-items: center;
-  cursor: pointer;
-}
-
-.el-container {
-  flex: 1;
-  overflow: hidden;
-}
-
-.sidebar-menu {
-  height: 100%;
-  border-right: none;
-}
-
 .data-content {
-  padding: 20px;
-  overflow-y: auto;
+  padding: 0;
 }
 
 .card-header {

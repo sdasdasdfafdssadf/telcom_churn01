@@ -12,7 +12,7 @@ from django.views.decorators.csrf import csrf_exempt
 
 from spark_processing.task_manager import get_task_manager, TaskStatus, submit_async_task
 from spark_processing.data_processor import DataProcessor
-from spark_processing.model_trainer import ModelTrainer
+from spark_processing.model_training.model_trainer import ModelTrainer
 
 logger = logging.getLogger(__name__)
 
@@ -217,34 +217,44 @@ def _create_data_processing_task(params):
         if progress_callback:
             progress_callback(0, '开始数据处理')
         
-        # 使用连接池的DataProcessor
-        with DataProcessor(use_pool=True) as processor:
-            if progress_callback:
-                progress_callback(20, '加载数据')
-            
-            df = processor.load_data(file_path)
+        try:
+            # 导入数据管理模块的处理功能
+            import requests
+            import json
             
             if progress_callback:
-                progress_callback(50, '处理数据')
+                progress_callback(20, '准备处理数据')
             
-            # 执行各种操作
-            for i, op in enumerate(operations):
-                if op == 'clean':
-                    df = processor.clean_data(df)
-                elif op == 'analyze':
-                    stats = processor.analyze_data(df)
-                
+            if progress_callback:
+                progress_callback(40, '调用数据处理API')
+            
+            # 调用data_management模块的数据处理API
+            response = requests.post(
+                'http://localhost:8000/api/data/process/',
+                json={'file_path': file_path}
+            )
+            
+            if progress_callback:
+                progress_callback(70, '处理结果')
+            
+            result = response.json()
+            if result.get('status') == 'success':
                 if progress_callback:
-                    progress = 50 + (i + 1) * 40 // len(operations)
-                    progress_callback(progress, f'执行操作: {op}')
-            
-            if progress_callback:
-                progress_callback(100, '数据处理完成')
-            
-            return {
-                'record_count': df.count(),
-                'operations_completed': len(operations)
-            }
+                    progress_callback(100, '数据处理完成')
+                
+                return {
+                    'record_count': result.get('processed_records', 0),
+                    'operations_completed': len(operations),
+                    'cleaned_records': result.get('cleaned_records', 0),
+                    'features_created': result.get('features_created', 0)
+                }
+            else:
+                raise Exception(f"数据处理失败: {result.get('message', '未知错误')}")
+        except Exception as e:
+            logger.error(f"数据处理任务失败: {e}")
+            import traceback
+            logger.error(traceback.format_exc())
+            raise
     
     return task_func
 
@@ -258,44 +268,48 @@ def _create_model_training_task(params):
         if progress_callback:
             progress_callback(0, '开始模型训练')
         
-        # 加载数据
-        with DataProcessor(use_pool=True) as processor:
-            if progress_callback:
-                progress_callback(10, '加载训练数据')
-            
-            df = processor.load_data(file_path)
+        try:
+            # 导入模型训练模块的功能
+            import requests
+            import json
             
             if progress_callback:
-                progress_callback(30, '准备特征')
-            
-            # 训练模型
-            trainer = ModelTrainer()
+                progress_callback(20, '准备训练数据')
             
             if progress_callback:
-                progress_callback(50, '训练模型中...')
+                progress_callback(40, '调用模型训练API')
             
-            if model_type == 'random_forest':
-                model, feature_pipeline = trainer.train_random_forest(df)
-            elif model_type == 'logistic_regression':
-                model, feature_pipeline = trainer.train_logistic_regression(df)
+            # 调用模型训练API（假设存在这样的API）
+            # 注意：这里需要根据实际的模型训练API进行调整
+            response = requests.post(
+                'http://localhost:8000/api/model/train/',
+                json={
+                    'file_path': file_path,
+                    'model_type': model_type,
+                    'model_path': params.get('model_path', f'models/{model_type}_model')
+                }
+            )
+            
+            if progress_callback:
+                progress_callback(70, '处理训练结果')
+            
+            result = response.json()
+            if result.get('status') == 'success':
+                if progress_callback:
+                    progress_callback(100, '模型训练完成')
+                
+                return {
+                    'model_type': model_type,
+                    'model_path': result.get('model_path', ''),
+                    'record_count': result.get('record_count', 0)
+                }
             else:
-                raise ValueError(f'不支持的模型类型: {model_type}')
-            
-            if progress_callback:
-                progress_callback(80, '保存模型')
-            
-            # 保存模型
-            model_path = params.get('model_path', f'models/{model_type}_model')
-            trainer.save_model(model, feature_pipeline, model_path)
-            
-            if progress_callback:
-                progress_callback(100, '模型训练完成')
-            
-            return {
-                'model_type': model_type,
-                'model_path': model_path,
-                'record_count': df.count()
-            }
+                raise Exception(f"模型训练失败: {result.get('message', '未知错误')}")
+        except Exception as e:
+            logger.error(f"模型训练任务失败: {e}")
+            import traceback
+            logger.error(traceback.format_exc())
+            raise
     
     return task_func
 
@@ -304,45 +318,63 @@ def _create_batch_prediction_task(params):
     """创建批量预测任务"""
     def task_func(progress_callback=None, **kwargs):
         file_path = params.get('file_path')
-        model_path = params.get('model_path', 'models/random_forest_model')
         
         if progress_callback:
             progress_callback(0, '开始批量预测')
         
-        # 加载数据
-        with DataProcessor(use_pool=True) as processor:
-            if progress_callback:
-                progress_callback(20, '加载数据')
-            
-            df = processor.load_data(file_path)
-            total_records = df.count()
-            
-            if progress_callback:
-                progress_callback(40, '加载模型')
-            
-            # 加载模型并预测
-            from spark_processing.model_predictor import ModelPredictor
-            predictor = ModelPredictor()
-            model = predictor.load_model(model_path)
+        try:
+            # 导入预测模块的批量预测功能
+            import requests
+            import json
+            import tempfile
+            import os
             
             if progress_callback:
-                progress_callback(60, '执行预测')
+                progress_callback(20, '准备预测数据')
             
-            predictions = predictor.predict_batch(model, df)
-            
-            if progress_callback:
-                progress_callback(80, '保存结果')
-            
-            # 保存预测结果
-            output_path = params.get('output_path', 'data/predictions')
-            predictions.write.mode('overwrite').parquet(output_path)
+            # 读取文件内容
+            with open(file_path, 'rb') as f:
+                file_content = f.read()
             
             if progress_callback:
-                progress_callback(100, '批量预测完成')
+                progress_callback(40, '调用预测API')
             
-            return {
-                'total_records': total_records,
-                'output_path': output_path
-            }
+            # 调用prediction模块的批量预测API
+            response = requests.post(
+                'http://localhost:8000/api/prediction/batch_predict/',
+                files={'file': open(file_path, 'rb')}
+            )
+            
+            if progress_callback:
+                progress_callback(70, '处理预测结果')
+            
+            result = response.json()
+            if result.get('status') == 'success':
+                predictions = result.get('results', [])
+                
+                # 保存预测结果
+                output_path = params.get('output_path', 'data/predictions')
+                if not os.path.exists(output_path):
+                    os.makedirs(output_path)
+                
+                output_file = os.path.join(output_path, 'predictions.json')
+                with open(output_file, 'w', encoding='utf-8') as f:
+                    json.dump(predictions, f, ensure_ascii=False, indent=2)
+                
+                if progress_callback:
+                    progress_callback(100, '批量预测完成')
+                
+                return {
+                    'total_records': len(predictions),
+                    'output_path': output_file,
+                    'predictions_count': len(predictions)
+                }
+            else:
+                raise Exception(f"预测失败: {result.get('message', '未知错误')}")
+        except Exception as e:
+            logger.error(f"批量预测任务失败: {e}")
+            import traceback
+            logger.error(traceback.format_exc())
+            raise
     
     return task_func

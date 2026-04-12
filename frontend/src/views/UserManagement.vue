@@ -1,93 +1,41 @@
 <template>
-  <div class="user-management-container">
-    <el-header>
-      <div class="header-left">
-        <h1>电信客户流失预测系统</h1>
-      </div>
-      <div class="header-right">
-        <el-dropdown>
-          <span class="user-info">
-            {{ user.username }} <el-icon><ArrowDown /></el-icon>
-          </span>
-          <template #dropdown>
-            <el-dropdown-menu>
-              <el-dropdown-item @click="$router.push('/profile')">个人资料</el-dropdown-item>
-              <el-dropdown-item @click="handleLogout">退出登录</el-dropdown-item>
-            </el-dropdown-menu>
-          </template>
-        </el-dropdown>
-      </div>
-    </el-header>
-    <el-container>
-      <el-aside width="200px">
-        <el-menu :default-active="activeMenu" class="sidebar-menu">
-          <el-menu-item index="dashboard" @click="$router.push('/dashboard')">
-            <el-icon><House /></el-icon>
-            <span>首页</span>
-          </el-menu-item>
-          <el-menu-item index="prediction" @click="$router.push('/prediction')">
-            <el-icon><DataAnalysis /></el-icon>
-            <span>模型预测</span>
-          </el-menu-item>
-          <el-menu-item index="model-comparison" @click="$router.push('/model-comparison')">
-            <el-icon><DataLine /></el-icon>
-            <span>模型对比</span>
-          </el-menu-item>
-          <el-menu-item index="intervention" @click="$router.push('/intervention')">
-            <el-icon><MagicStick /></el-icon>
-            <span>干预分析</span>
-          </el-menu-item>
-          <el-menu-item index="data" @click="$router.push('/data')">
-            <el-icon><Collection /></el-icon>
-            <span>数据管理</span>
-          </el-menu-item>
-          <el-menu-item index="users">
-            <el-icon><UserFilled /></el-icon>
-            <span>用户管理</span>
-          </el-menu-item>
-        </el-menu>
-      </el-aside>
-      <el-main>
-        <div class="user-content">
-          <el-card>
-            <template #header>
-              <div class="card-header">
-                <el-icon><UserFilled /></el-icon>
-                <span>用户管理</span>
-              </div>
-            </template>
-            <el-button type="primary" @click="openAddUserDialog" style="margin-bottom: 20px;">
-              添加用户
-            </el-button>
-            <el-table :data="users" style="width: 100%">
-              <el-table-column prop="id" label="ID"></el-table-column>
-              <el-table-column prop="username" label="用户名"></el-table-column>
-              <el-table-column prop="email" label="邮箱"></el-table-column>
-              <el-table-column prop="role" label="角色">
-                <template #default="scope">
-                  <el-tag :type="scope.row.role === 'admin' ? 'danger' : scope.row.role === 'analyst' ? 'warning' : 'success'">
-                    {{ scope.row.role === 'admin' ? '系统管理员' : scope.row.role === 'analyst' ? '分析师' : '普通用户' }}
-                  </el-tag>
-                </template>
-              </el-table-column>
-              <el-table-column prop="department" label="部门"></el-table-column>
-              <el-table-column prop="created_at" label="创建时间"></el-table-column>
-              <el-table-column prop="is_active" label="状态">
-                <template #default="scope">
-                  <el-switch v-model="scope.row.is_active" @change="updateUserStatus(scope.row)"></el-switch>
-                </template>
-              </el-table-column>
-              <el-table-column label="操作">
-                <template #default="scope">
-                  <el-button size="small" @click="openEditUserDialog(scope.row)">编辑</el-button>
-                  <el-button size="small" type="danger" @click="deleteUser(scope.row.id)">删除</el-button>
-                </template>
-              </el-table-column>
-            </el-table>
-          </el-card>
+  <div class="user-content">
+    <el-card>
+      <template #header>
+        <div class="card-header">
+          <el-icon><UserFilled /></el-icon>
+          <span>用户管理</span>
         </div>
-      </el-main>
-    </el-container>
+      </template>
+      <el-button type="primary" @click="openAddUserDialog" style="margin-bottom: 20px;">
+        添加用户
+      </el-button>
+      <el-table :data="users" style="width: 100%">
+        <el-table-column prop="id" label="ID"></el-table-column>
+        <el-table-column prop="username" label="用户名"></el-table-column>
+        <el-table-column prop="email" label="邮箱"></el-table-column>
+        <el-table-column prop="role" label="角色">
+          <template #default="scope">
+            <el-tag :type="scope.row.role === 'admin' ? 'danger' : scope.row.role === 'analyst' ? 'warning' : 'success'">
+              {{ scope.row.role === 'admin' ? '系统管理员' : scope.row.role === 'analyst' ? '分析师' : '普通用户' }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="department" label="部门"></el-table-column>
+        <el-table-column prop="created_at" label="创建时间"></el-table-column>
+        <el-table-column prop="is_active" label="状态">
+          <template #default="scope">
+            <el-switch v-model="scope.row.is_active" @change="updateUserStatus(scope.row)"></el-switch>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作">
+          <template #default="scope">
+            <el-button size="small" @click="openEditUserDialog(scope.row)">编辑</el-button>
+            <el-button size="small" type="danger" @click="deleteUser(scope.row.id)">删除</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </el-card>
     <!-- 添加用户对话框 -->
     <el-dialog v-model="addDialogVisible" title="添加用户">
       <el-form :model="addForm" :rules="rules" ref="addForm" label-width="100px">
@@ -164,7 +112,6 @@ export default {
   name: 'UserManagement',
   data() {
     return {
-      activeMenu: 'users',
       user: {
         username: '',
         role: ''
@@ -250,11 +197,6 @@ export default {
           console.error('获取用户列表失败:', error)
           this.$message.error('获取用户列表失败，请重试')
         })
-    },
-    handleLogout() {
-      localStorage.removeItem('token')
-      localStorage.removeItem('user')
-      this.$router.push('/login')
     },
     openAddUserDialog() {
       this.addForm = {
@@ -392,47 +334,8 @@ export default {
 </script>
 
 <style scoped>
-.user-management-container {
-  height: 100vh;
-  display: flex;
-  flex-direction: column;
-}
-
-.el-header {
-  background-color: #fff;
-  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 0 20px;
-  height: 60px;
-}
-
-.header-left h1 {
-  font-size: 20px;
-  margin: 0;
-  color: #667eea;
-}
-
-.user-info {
-  display: flex;
-  align-items: center;
-  cursor: pointer;
-}
-
-.el-container {
-  flex: 1;
-  overflow: hidden;
-}
-
-.sidebar-menu {
-  height: 100%;
-  border-right: none;
-}
-
 .user-content {
-  padding: 20px;
-  overflow-y: auto;
+  padding: 0;
 }
 
 .card-header {

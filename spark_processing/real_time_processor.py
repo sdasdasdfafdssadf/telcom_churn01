@@ -7,18 +7,12 @@ from .spark_manager import get_spark_session
 from .shared_utils import load_model
 
 class RealTimeProcessor:
-    def __init__(self, master="spark://node1:7077"):
-        # 使用共享的SparkSession管理
+    def __init__(self, master="spark://192.168.88.101:7077"):
+        # 使用共享的SparkSession管理，只使用集群模式
         configs = {"spark.master": master, "spark.streaming.stopGracefullyOnShutdown": "true"}
-        try:
-            # 尝试连接到集群
-            self.spark = get_spark_session(app_name="TelcoChurnRealTime", configs=configs)
-            print(f"成功连接到Spark集群: {master}")
-        except Exception as e:
-            # 如果连接失败，使用本地模式
-            print(f"无法连接到Spark集群，使用本地模式: {str(e)}")
-            configs["spark.master"] = "local[*]"
-            self.spark = get_spark_session(app_name="TelcoChurnRealTimeLocal", configs=configs)
+        # 直接连接到集群
+        self.spark = get_spark_session(app_name="TelcoChurnRealTime", configs=configs)
+        print(f"成功连接到Spark集群: {master}")
         self.model = None
     
     def load_model(self, model_path):

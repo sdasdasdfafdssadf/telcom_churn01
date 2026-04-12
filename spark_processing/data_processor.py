@@ -3,9 +3,9 @@ from pyspark.sql.functions import col, when, isnan, count
 import logging
 import os
 
-from .spark_manager import get_spark_session
+from .spark_core.spark_manager import get_spark_session
 from .connection_pool import get_pooled_processor, pooled_spark_session
-from .spark_config import get_spark_config
+from .spark_config.spark_config import get_spark_config
 from .shared_utils import clean_data
 
 logger = logging.getLogger(__name__)

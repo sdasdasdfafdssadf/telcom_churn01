@@ -1,0 +1,25 @@
+# HDFS配置
+
+# Namenode地址
+namenode: hdfs://192.168.88.101:9870
+
+# 数据路径
+data_path: /user/telco/data
+
+# 模型路径
+model_path: /user/telco/models
+
+# 特征工程路径
+feature_pipeline_path: /user/telco/feature_pipelines
+
+# 临时文件路径
+temp_path: /tmp
+
+# 连接超时设置 (秒)
+timeout: 60
+
+# 重试次数
+max_retries: 3
+
+# 重试间隔 (秒)
+retry_interval: 2

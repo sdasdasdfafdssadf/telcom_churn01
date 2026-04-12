@@ -1,0 +1,62 @@
+# Spark集群配置
+spark:
+  master: spark://node1:7077
+  app_name: TelcoChurnPrediction
+  
+  executor:
+    memory: 4g
+    cores: 2
+    instances: 2
+  
+  driver:
+    memory: 4g
+    max_result_size: 4g
+  
+  network:
+    timeout: 600s
+    heartbeat_interval: 30s
+    rpc_ask_timeout: 600s
+    rpc_lookup_timeout: 600s
+  
+  adaptive:
+    enabled: true
+    coalesce_partitions: true
+    skew_join: true
+  
+  scheduler:
+    mode: FAIR
+  
+  speculation:
+    enabled: true
+    interval: 100ms
+    quantile: 0.95
+    multiplier: 1.5
+  
+  shuffle:
+    partitions: 8
+  
+  ui:
+    enabled: true
+  
+  broadcast:
+    timeout: 300s
+    auto_threshold: 10485760
+  
+  task:
+    max_failures: 3
+
+hdfs:
+  namenode: hdfs://node1:8020
+  data_path: /user/telco/data
+  model_path: /user/telco/models
+  checkpoint_path: /user/telco/checkpoints
+
+kafka:
+  bootstrap_servers: node1:9092,node2:9092,node3:9092
+  topic: telco-customer-data
+
+model:
+  local_save_path: models/spark_model
+  hdfs_save_path: /user/telco/models
+  type: random_forest
+  cv_folds: 3

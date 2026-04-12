@@ -4,6 +4,7 @@ import Register from '../views/Register.vue'
 import Dashboard from '../views/Dashboard.vue'
 import Prediction from '../views/Prediction.vue'
 import ModelComparison from '../views/ModelComparison.vue'
+import ModelTraining from '../views/ModelTraining.vue'
 import Intervention from '../views/Intervention.vue'
 import DataManagement from '../views/DataManagement.vue'
 import UserManagement from '../views/UserManagement.vue'
@@ -27,37 +28,49 @@ const routes = [
   {
     path: '/dashboard',
     name: 'Dashboard',
-    component: Dashboard
-  },
-  {
-    path: '/prediction',
-    name: 'Prediction',
-    component: Prediction
-  },
-  {
-    path: '/model-comparison',
-    name: 'ModelComparison',
-    component: ModelComparison
-  },
-  {
-    path: '/intervention',
-    name: 'Intervention',
-    component: Intervention
-  },
-  {
-    path: '/data',
-    name: 'DataManagement',
-    component: DataManagement
-  },
-  {
-    path: '/users',
-    name: 'UserManagement',
-    component: UserManagement
-  },
-  {
-    path: '/profile',
-    name: 'Profile',
-    component: Profile
+    component: Dashboard,
+    children: [
+      {
+        path: '',
+        name: 'Home',
+        component: () => import('../components/DashboardHome.vue')
+      },
+      {
+        path: 'prediction',
+        name: 'Prediction',
+        component: Prediction
+      },
+      {
+        path: 'model-comparison',
+        name: 'ModelComparison',
+        component: ModelComparison
+      },
+      {
+        path: 'model-training',
+        name: 'ModelTraining',
+        component: ModelTraining
+      },
+      {
+        path: 'intervention',
+        name: 'Intervention',
+        component: Intervention
+      },
+      {
+        path: 'data',
+        name: 'DataManagement',
+        component: DataManagement
+      },
+      {
+        path: 'users',
+        name: 'UserManagement',
+        component: UserManagement
+      },
+      {
+        path: 'profile',
+        name: 'Profile',
+        component: Profile
+      }
+    ]
   }
 ]
 

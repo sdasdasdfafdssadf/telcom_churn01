@@ -1,0 +1,58 @@
+# 模型配置
+
+# 本地保存路径
+local_save_path: models/spark_model
+
+# HDFS保存路径
+hdfs_save_path: /user/telco/models
+
+# 本地特征工程Pipeline路径
+local_feature_pipeline_path: models/feature_pipeline
+
+# HDFS特征工程Pipeline路径
+hdfs_feature_pipeline_path: /user/telco/feature_pipelines
+
+# 默认模型类型
+type: random_forest
+
+# 交叉验证折数
+cv_folds: 3
+
+# 模型参数网格
+param_grid:
+  random_forest:
+    numTrees: [10, 20, 30]
+    maxDepth: [5, 10, 15]
+  logistic_regression:
+    regParam: [0.01, 0.1, 1.0]
+    elasticNetParam: [0.0, 0.5, 1.0]
+  svm:
+    regParam: [0.01, 0.1, 1.0]
+    maxIter: [100, 200, 300]
+  xgboost:
+    maxDepth: [3, 5, 7]
+    n_estimators: [50, 100, 150]
+    learningRate: [0.01, 0.1, 0.3]
+  lightgbm:
+    maxDepth: [3, 5, 7]
+    numIterations: [50, 100, 150]
+    learningRate: [0.01, 0.1, 0.3]
+
+# 模型评估指标
+evaluation_metrics:
+  - auc
+  - accuracy
+  - precision
+  - recall
+  - f1
+
+# 模型部署配置
+deployment:
+  replicas: 2
+  resources:
+    memory: 2g
+    cpu: 2
+  autoscaling:
+    enabled: true
+    min_replicas: 1
+    max_replicas: 4

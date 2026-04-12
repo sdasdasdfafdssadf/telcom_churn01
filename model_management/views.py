@@ -8,6 +8,7 @@ from django.core.paginator import Paginator
 from django.db import transaction
 
 from .models import ModelVersion, ModelDeployment, ModelPerformance
+from spark_processing import ModelTrainer
 
 logger = logging.getLogger(__name__)
 
@@ -455,6 +456,262 @@ def get_filter_options(request):
             
         except Exception as e:
             logger.error(f"获取过滤选项失败: {e}")
+            return JsonResponse({
+                'status': 'error',
+                'message': str(e)
+            })
+    
+    return JsonResponse({'status': 'error', 'message': 'Method not allowed'})
+
+
+@csrf_exempt
+def train_model(request):
+    """在线训练模型API"""
+    if request.method == 'POST':
+        try:
+            data = json.loads(request.body)
+            
+            # 验证必填字段
+            required_fields = ['name', 'version', 'model_type', 'training_data_path']
+            for field in required_fields:
+                if field not in data:
+                    return JsonResponse({
+                        'status': 'error',
+                        'message': f'缺少必填字段: {field}'
+                    })
+            
+            # 检查版本号是否已存在
+            if ModelVersion.objects.filter(version=data['version']).exists():
+                return JsonResponse({
+                    'status': 'error',
+                    'message': '版本号已存在'
+                })
+            
+            # 创建模型版本记录（训练中状态）
+            model_version = ModelVersion.objects.create(
+                name=data['name'],
+                version=data['version'],
+                model_type=data['model_type'],
+                status='TRAINING',
+                training_data_path=data['training_data_path'],
+                hyperparameters=data.get('hyperparameters', {}),
+                feature_columns=data.get('feature_columns', []),
+                target_column=data.get('target_column', 'Churn'),
+                description=data.get('description', ''),
+                tags=data.get('tags', []),
+                created_by=request.user if request.user.is_authenticated else None,
+                parent_version=ModelVersion.objects.filter(id=data.get('parent_version')).first() if data.get('parent_version') else None
+            )
+            
+            # 开始训练
+            trainer = ModelTrainer()
+            
+            # 从HDFS加载数据
+            df = trainer.load_data_from_hdfs(data['training_data_path'])
+            
+            # 训练模型
+            model_type_map = {
+                'RANDOM_FOREST': 'random_forest',
+                'LOGISTIC_REGRESSION': 'logistic_regression',
+                'SVM': 'svm',
+                'XGBOOST': 'xgboost',
+                'LIGHTGBM': 'lightgbm'
+            }
+            
+            model_type = model_type_map.get(data['model_type'], 'random_forest')
+            
+            # 生成模型保存路径
+            import os
+            from spark_processing.spark_config import get_spark_config
+            config = get_spark_config()
+            hdfs_config = config.get_hdfs_config()
+            
+            model_path = f"models/{data['name']}_{data['version']}"
+            hdfs_path = f"{hdfs_config['namenode']}{hdfs_config['model_path']}/{data['name']}_{data['version']}"
+            
+            # 训练并保存模型
+            model, feature_pipeline = trainer.train_and_save_model(
+                df=df,
+                model_type=model_type,
+                model_path=model_path,
+                hdfs_path=hdfs_path
+            )
+            
+            # 评估模型
+            auc = trainer.evaluate_model(model, df, feature_pipeline)
+            
+            # 更新模型版本记录
+            model_version.status = 'COMPLETED'
+            model_version.model_path = model_path
+            model_version.pipeline_path = f"{model_path}_pipeline"
+            model_version.local_cache_path = model_path
+            model_version.hdfs_path = hdfs_path
+            model_version.auc = auc
+            model_version.training_end_time = datetime.now()
+            model_version.save()
+            
+            return JsonResponse({
+                'status': 'success',
+                'model': model_version.to_dict(),
+                'message': '模型训练成功',
+                'performance': {
+                    'auc': auc
+                }
+            })
+            
+        except Exception as e:
+            logger.error(f"训练模型失败: {e}")
+            # 更新模型状态为失败
+            if 'model_version' in locals():
+                model_version.status = 'FAILED'
+                model_version.save()
+            return JsonResponse({
+                'status': 'error',
+                'message': str(e)
+            })
+    
+    return JsonResponse({'status': 'error', 'message': 'Method not allowed'})
+
+
+@csrf_exempt
+def train_model_async(request):
+    """异步在线训练模型API"""
+    if request.method == 'POST':
+        try:
+            data = json.loads(request.body)
+            
+            # 验证必填字段
+            required_fields = ['name', 'version', 'model_type', 'training_data_path']
+            for field in required_fields:
+                if field not in data:
+                    return JsonResponse({
+                        'status': 'error',
+                        'message': f'缺少必填字段: {field}'
+                    })
+            
+            # 检查版本号是否已存在
+            if ModelVersion.objects.filter(version=data['version']).exists():
+                return JsonResponse({
+                    'status': 'error',
+                    'message': '版本号已存在'
+                })
+            
+            # 创建模型版本记录（训练中状态）
+            model_version = ModelVersion.objects.create(
+                name=data['name'],
+                version=data['version'],
+                model_type=data['model_type'],
+                status='TRAINING',
+                training_data_path=data['training_data_path'],
+                hyperparameters=data.get('hyperparameters', {}),
+                feature_columns=data.get('feature_columns', []),
+                target_column=data.get('target_column', 'Churn'),
+                description=data.get('description', ''),
+                tags=data.get('tags', []),
+                created_by=request.user if request.user.is_authenticated else None,
+                parent_version=ModelVersion.objects.filter(id=data.get('parent_version')).first() if data.get('parent_version') else None
+            )
+            
+            # 异步训练模型
+            import threading
+            
+            def train_model_thread():
+                try:
+                    trainer = ModelTrainer()
+                    
+                    # 从HDFS加载数据
+                    df = trainer.load_data_from_hdfs(data['training_data_path'])
+                    
+                    # 训练模型
+                    model_type_map = {
+                        'RANDOM_FOREST': 'random_forest',
+                        'LOGISTIC_REGRESSION': 'logistic_regression',
+                        'SVM': 'svm',
+                        'XGBOOST': 'xgboost',
+                        'LIGHTGBM': 'lightgbm'
+                    }
+                    
+                    model_type = model_type_map.get(data['model_type'], 'random_forest')
+                    
+                    # 生成模型保存路径
+                    from spark_processing.spark_config import get_spark_config
+                    config = get_spark_config()
+                    hdfs_config = config.get_hdfs_config()
+                    
+                    model_path = f"models/{data['name']}_{data['version']}"
+                    hdfs_path = f"{hdfs_config['namenode']}{hdfs_config['model_path']}/{data['name']}_{data['version']}"
+                    
+                    # 训练并保存模型
+                    model, feature_pipeline = trainer.train_and_save_model(
+                        df=df,
+                        model_type=model_type,
+                        model_path=model_path,
+                        hdfs_path=hdfs_path
+                    )
+                    
+                    # 评估模型
+                    auc = trainer.evaluate_model(model, df, feature_pipeline)
+                    
+                    # 更新模型版本记录
+                    model_version.status = 'COMPLETED'
+                    model_version.model_path = model_path
+                    model_version.pipeline_path = f"{model_path}_pipeline"
+                    model_version.local_cache_path = model_path
+                    model_version.hdfs_path = hdfs_path
+                    model_version.auc = auc
+                    model_version.training_end_time = datetime.now()
+                    model_version.save()
+                    
+                    logger.info(f"模型训练成功: {data['name']} v{data['version']}")
+                except Exception as e:
+                    logger.error(f"训练模型失败: {e}")
+                    # 更新模型状态为失败
+                    model_version.status = 'FAILED'
+                    model_version.save()
+            
+            # 启动训练线程
+            thread = threading.Thread(target=train_model_thread)
+            thread.daemon = True
+            thread.start()
+            
+            return JsonResponse({
+                'status': 'success',
+                'model': model_version.to_dict(),
+                'message': '模型训练已开始，将在后台执行',
+                'task_id': model_version.id
+            })
+            
+        except Exception as e:
+            logger.error(f"启动模型训练失败: {e}")
+            return JsonResponse({
+                'status': 'error',
+                'message': str(e)
+            })
+    
+    return JsonResponse({'status': 'error', 'message': 'Method not allowed'})
+
+
+@csrf_exempt
+def get_training_status(request, model_id):
+    """获取模型训练状态API"""
+    if request.method == 'GET':
+        try:
+            model = ModelVersion.objects.filter(id=model_id).first()
+            
+            if not model:
+                return JsonResponse({
+                    'status': 'error',
+                    'message': '模型不存在'
+                })
+            
+            return JsonResponse({
+                'status': 'success',
+                'model': model.to_dict(),
+                'training_status': model.status
+            })
+            
+        except Exception as e:
+            logger.error(f"获取训练状态失败: {e}")
             return JsonResponse({
                 'status': 'error',
                 'message': str(e)

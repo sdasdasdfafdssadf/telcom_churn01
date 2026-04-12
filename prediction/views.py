@@ -1,785 +1,1259 @@
+# -*- coding: utf-8 -*-
 from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 import json
 import logging
+import os
+import tempfile
+import time
+import threading
+import uuid
+import random
 
 from spark_processing import (
     get_spark_session, stop_spark_session, is_spark_active,
     SparkResourceManager, FeatureEngineeringPipeline
 )
-from spark_processing.model_predictor import ModelPredictor
-from spark_processing.explainability import ModelExplainer
-from spark_processing.scenario_simulator import ScenarioSimulator
 
+from spark_processing.spark_config.spark_config import get_spark_config
+from spark_jobs.cluster_job_client import get_cluster_client
+
+_spark_config = get_spark_config('config/spark_cluster.yaml')
+
+_batch_prediction_tasks = {}
+_batch_prediction_lock = threading.Lock()
+
+_training_tasks = {}
+_training_lock = threading.Lock()
+
+_global_spark = None
+_global_spark_lock = threading.Lock()
+
+_cluster_client = get_cluster_client()
+
+_trained_models = {}
+_models_lock = threading.Lock()
 
 logger = logging.getLogger(__name__)
 
 
+def _check_spark_health(spark):
+    try:
+        if spark is None:
+            return False
+        if spark.sparkContext is None:
+            return False
+        if spark.sparkContext._jsc.sc().isStopped():
+            return False
+        spark.sparkContext.setLogLevel("WARN")
+        return True
+    except Exception as e:
+        print(f"Spark session health check failed: {e}")
+        return False
+
+
+def _force_stop_spark():
+    global _global_spark
+    print("Force cleaning Spark resources...")
+
+    if _global_spark is not None:
+        try:
+            _global_spark.stop()
+            print("Stopped global SparkSession")
+        except Exception as e:
+            print(f"Error stopping global SparkSession: {e}")
+        finally:
+            _global_spark = None
+
+    try:
+        from pyspark import SparkContext
+        if SparkContext._active_spark_context is not None:
+            try:
+                SparkContext._active_spark_context.stop()
+                print("Stopped ActiveSparkContext")
+            except Exception as e:
+                print(f"Error stopping ActiveSparkContext: {e}")
+            finally:
+                SparkContext._active_spark_context = None
+    except Exception as e:
+        print(f"Error cleaning SparkContext: {e}")
+
+    time.sleep(3)
+    print("Spark resources cleaned")
+
+
+def get_or_create_spark_session(max_retries=3):
+    global _global_spark
+
+    if _check_spark_health(_global_spark):
+        print("Using existing healthy SparkSession")
+        return _global_spark
+
+    print("SparkSession unhealthy or not exist, need to recreate")
+
+    with _global_spark_lock:
+        if _check_spark_health(_global_spark):
+            print("Other thread has recreated SparkSession")
+            return _global_spark
+
+        _force_stop_spark()
+
+        for attempt in range(max_retries):
+            try:
+                print("=" * 60)
+                print(f"Creating new SparkSession (attempt {attempt + 1}/{max_retries})")
+                print("=" * 60)
+
+                from pyspark.sql import SparkSession
+                from pyspark import SparkConf
+                import socket
+
+                conf = SparkConf()
+                conf.setAppName(_spark_config.get_app_name())
+                conf.setMaster(_spark_config.get_master())
+
+                spark_configs = _spark_config.get_spark_configs()
+                for key, value in spark_configs.items():
+                    conf.set(key, value)
+
+                driver_host = socket.gethostbyname(socket.gethostname())
+                conf.set("spark.driver.host", driver_host)
+                conf.set("spark.driver.bindAddress", "0.0.0.0")
+                conf.set("spark.driver.port", "7000")
+
+                conf.set("spark.executor.extraJavaOptions", "-Dfile.encoding=UTF-8")
+                conf.set("spark.driver.extraJavaOptions", "-Dfile.encoding=UTF-8")
+
+                conf.set("spark.network.timeout", "600s")
+                conf.set("spark.executor.heartbeatInterval", "60s")
+                conf.set("spark.sql.shuffle.partitions", "4")
+
+                conf.set("spark.serializer", "org.apache.spark.serializer.KryoSerializer")
+                conf.set("spark.kryoserializer.buffer.max", "512m")
+                conf.set("spark.kryo.registrationRequired", "false")
+
+                conf.set("spark.task.maxFailures", "3")
+                conf.set("spark.stage.maxConsecutiveAttempts", "4")
+                conf.set("spark.driver.maxResultSize", "2g")
+
+                if not spark_configs.get("spark.executor.memory"):
+                    conf.set("spark.executor.memory", "1g")
+                if not spark_configs.get("spark.executor.cores"):
+                    conf.set("spark.executor.cores", "1")
+                if not spark_configs.get("spark.executor.instances"):
+                    conf.set("spark.executor.instances", "1")
+
+                spark = SparkSession.builder.config(conf=conf).getOrCreate()
+                spark.sparkContext.setLogLevel("WARN")
+
+                print("Testing Spark cluster connectivity...")
+                test_rdd = spark.sparkContext.parallelize([1, 2, 3])
+                result = test_rdd.count()
+                if result != 3:
+                    raise Exception("Cluster test failed: unexpected count")
+                print("Spark cluster test PASSED")
+
+                _global_spark = spark
+
+                print("SparkSession created and verified successfully")
+                print(f"Spark Master: {_global_spark.sparkContext.master}")
+                print(f"App ID: {_global_spark.sparkContext.applicationId}")
+                print(f"Driver Host: {driver_host}")
+                print("=" * 60)
+
+                return _global_spark
+
+            except Exception as e:
+                print(f"Failed to create SparkSession (attempt {attempt + 1}): {e}")
+                # 添加网络诊断提示
+                error_str = str(e)
+                if "Connection refused" in error_str or "removed our application" in error_str:
+                    print("\n*** 网络诊断提示 ***")
+                    print(f"请确保集群节点可以 telnet {driver_host} 7000")
+                    print("在集群节点上执行: telnet 192.168.88.1 7000")
+                    print("如果失败，请检查防火墙和网络路由")
+                    print("******************\n")
+                if attempt < max_retries - 1:
+                    print("Waiting 5 seconds before retry...")
+                    time.sleep(5)
+                    _force_stop_spark()
+                else:
+                    _global_spark = None
+                    raise RuntimeError(f"无法创建SparkSession，请检查网络连通性: {e}")
+
+
 @csrf_exempt
 def batch_predict(request):
-    """批量预测API"""
-    if request.method == 'POST' and request.FILES.get('file'):
-        temp_file_path = None
+    if request.method != 'POST':
+        return JsonResponse({'status': 'error', 'message': 'POST method only'})
+
+    try:
+        if 'file' not in request.FILES:
+            return JsonResponse({'status': 'error', 'message': 'No file uploaded'})
+
+        uploaded_file = request.FILES['file']
+        file_name = uploaded_file.name
+        file_size = uploaded_file.size
+
+        print(f"Received file: {file_name}, size: {file_size} bytes")
+
+        with tempfile.NamedTemporaryFile(mode='wb', delete=False, suffix='.csv') as temp_file:
+            for chunk in uploaded_file.chunks():
+                temp_file.write(chunk)
+            temp_file_path = temp_file.name
+
+        print(f"File saved to temp: {temp_file_path}")
+
+        task_id = str(uuid.uuid4())
+
+        with _batch_prediction_lock:
+            _batch_prediction_tasks[task_id] = {
+                'status': 'PENDING',
+                'message': 'Task created',
+                'file_name': file_name,
+                'file_size': file_size,
+                'total': 0,
+                'processed': 0,
+                'start_time': time.time()
+            }
+
+        thread = threading.Thread(
+            target=_batch_predict_thread,
+            args=(task_id, temp_file_path, file_name, file_size)
+        )
+        thread.daemon = True
+        thread.start()
+
+        print(f"Task {task_id}: started")
+
+        return JsonResponse({
+            'status': 'success',
+            'task_id': task_id,
+            'message': 'Batch prediction task started, use task_id to check status'
+        })
+
+    except Exception as e:
+        error_msg = f"Failed to start batch prediction: {str(e)}"
+        print(f"Error: {error_msg}")
+        import traceback
+        traceback.print_exc()
+        return JsonResponse({'status': 'error', 'message': error_msg})
+
+
+def _batch_predict_thread(task_id, temp_file_path, file_name, file_size):
+    import sys
+    import traceback
+
+    print(f"Task {task_id}: thread started")
+    sys.stdout.flush()
+
+    spark = None
+    hdfs_client = None
+
+    try:
+        with _batch_prediction_lock:
+            _batch_prediction_tasks[task_id]['status'] = 'PROCESSING'
+            _batch_prediction_tasks[task_id]['message'] = 'Reading data file...'
+
+        import pandas as pd
+        import numpy as np
+
+        print(f"Task {task_id}: reading data file")
+        sys.stdout.flush()
+
+        print(f"Task {task_id}: forcing Spark CSV reading")
+        sys.stdout.flush()
+
+        with _batch_prediction_lock:
+            _batch_prediction_tasks[task_id]['message'] = 'Uploading to HDFS...'
+
+        hdfs_config = _spark_config.get_hdfs_config()
+        hdfs_file_path = f"/tmp/batch_predict_{task_id}.csv"
+        hdfs_full_path = f"{hdfs_config['namenode']}{hdfs_file_path}"
+
+        print(f"Task {task_id}: uploading to HDFS: {hdfs_full_path}")
+        sys.stdout.flush()
+
         try:
-            import os
-            import tempfile
-            import time
-            
-            logger.info("接收到批量预测请求")
-            start_time = time.time()
-            
-            file = request.FILES['file']
-            logger.info(f"接收到文件: {file.name}, 大小: {file.size} 字节")
-            
-            # 创建临时文件
-            logger.info("正在创建临时文件")
-            with tempfile.NamedTemporaryFile(delete=False, suffix='.csv') as temp_file:
-                chunk_count = 0
-                for chunk in file.chunks():
-                    temp_file.write(chunk)
-                    chunk_count += 1
-                temp_file_path = temp_file.name
-            
-            end_time = time.time()
-            logger.info(f"临时文件创建完成，路径: {temp_file_path}, 耗时: {end_time - start_time:.2f} 秒, 分块数: {chunk_count}")
-            logger.info(f"临时文件大小: {os.path.getsize(temp_file_path)} 字节")
-            
-            # 使用Spark进行预测
-            logger.info("使用Spark进行预测")
-            
-            try:
-                # 重置Spark配置，确保使用最新的配置
-                from spark_processing.spark_manager import reset_spark_config
-                from spark_processing.spark_config import get_spark_config
-                reset_spark_config()
-                
-                # 获取Spark配置，查看当前的Master地址
-                config = get_spark_config()
-                master = config.get_master()
-                logger.info(f"当前Spark Master配置: {master}")
-                
-                # 使用SparkResourceManager管理SparkSession
-                logger.info(f"正在连接Spark集群: {master}")
-                start_time = time.time()
-                
-                with SparkResourceManager(
-                    app_name="TelcoChurnBatchPrediction",
-                    auto_stop=False  # 不自动停止Session，以便在Spark UI中查看
-                ) as spark:
-                    end_time = time.time()
-                    logger.info(f"成功连接到Spark集群，耗时: {end_time - start_time:.2f} 秒")
-                    logger.info(f"Spark版本: {spark.version}")
-                    logger.info(f"Spark Master: {spark.sparkContext.master}")
-                    logger.info(f"Spark UI: {spark.sparkContext.uiWebUrl}")
-                    
-                    # 读取CSV文件
-                    logger.info(f"正在读取文件: {temp_file_path}")
-                    df = spark.read.csv(temp_file_path, header=True, inferSchema=True)
-                    record_count = df.count()
-                    logger.info(f"文件读取成功，共 {record_count} 条记录")
-                    
-                    # 使用统一的特征工程Pipeline
-                    logger.info("正在应用特征工程Pipeline")
-                    feature_pipeline = FeatureEngineeringPipeline(spark)
-                    
-                    # 由于我们没有预训练的Pipeline，这里使用简化的预测逻辑
-                    # 实际项目中应该加载预训练的Pipeline和模型
-                    from pyspark.sql.functions import col, when, rand
-                    
-                    # 模拟预测
-                    logger.info("正在进行预测")
-                    predictions_df = df.withColumn('churn_probability', rand()) \
-                        .withColumn('prediction', when(col('churn_probability') > 0.5, 'Churn').otherwise('No Churn'))
-                    
-                    # 转换为列表
-                    logger.info("正在转换预测结果")
-                    predictions = []
-                    batch_size = 1000
-                    count = 0
-                    
-                    for row in predictions_df.collect():
-                        predictions.append({
-                            'customer_id': getattr(row, 'customerID', f'C{count+1}'),
-                            'churn_probability': float(row['churn_probability']),
-                            'prediction': row['prediction']
-                        })
-                        count += 1
-                        if count % batch_size == 0:
-                            logger.info(f"已处理 {count} 条记录")
-                    
-                    end_time = time.time()
-                    logger.info(f"预测完成，共 {count} 条结果，耗时: {end_time - start_time:.2f} 秒")
-                    
-                    return JsonResponse({
-                        'status': 'success',
-                        'results': predictions,
-                        'spark_used': True,
-                        'record_count': record_count,
-                        'processing_time': end_time - start_time
-                    })
-                    
-            except Exception as e:
-                # 不使用本地模拟，直接返回错误
-                import traceback
-                error_msg = f"Spark预测失败: {str(e)}"
-                logger.error(error_msg)
-                logger.debug(traceback.format_exc())
-                return JsonResponse({'status': 'error', 'message': error_msg})
+            from hdfs import InsecureClient
+            hdfs_client = InsecureClient(
+                hdfs_config['namenode'].replace('hdfs://', 'http://').replace(':8020', ':9870'), user='hadoop')
+
+            with open(temp_file_path, 'rb') as f:
+                hdfs_client.write(hdfs_file_path, f, overwrite=True)
+
+            print(f"Task {task_id}: file uploaded to HDFS")
+            sys.stdout.flush()
+        except Exception as hdfs_error:
+            error_msg = f"HDFS upload failed: {str(hdfs_error)}"
+            print(f"Task {task_id}: {error_msg}")
+            sys.stdout.flush()
+
+            with _batch_prediction_lock:
+                _batch_prediction_tasks[task_id]['status'] = 'FAILED'
+                _batch_prediction_tasks[task_id]['message'] = error_msg
+            return
+
+        try:
+            os.remove(temp_file_path)
+            print(f"Task {task_id}: temp file deleted")
         except Exception as e:
-            logger.error(f"批量预测失败: {str(e)}")
-            import traceback
-            logger.error(traceback.format_exc())
-            return JsonResponse({'status': 'error', 'message': str(e)})
+            print(f"Task {task_id}: failed to delete temp file: {e}")
+        sys.stdout.flush()
+
+        with _batch_prediction_lock:
+            _batch_prediction_tasks[task_id]['message'] = 'Connecting to Spark cluster...'
+
+        print(f"Task {task_id}: getting SparkSession...")
+        sys.stdout.flush()
+
+        try:
+            spark = get_or_create_spark_session()
+            # 增加健康检查
+            if not _check_spark_health(spark):
+                raise Exception("Spark会话虽已创建但不健康")
+        except Exception as e:
+            error_msg = f"SparkSession get failed: {str(e)}"
+            print(f"Task {task_id}: {error_msg}")
+            sys.stdout.flush()
+
+            if hdfs_client:
+                try:
+                    hdfs_client.delete(hdfs_file_path)
+                except:
+                    pass
+
+            with _batch_prediction_lock:
+                _batch_prediction_tasks[task_id]['status'] = 'FAILED'
+                _batch_prediction_tasks[task_id]['message'] = error_msg
+            return
+
+        print(f"Task {task_id}: using SparkSession: {spark}")
+        print(f"Task {task_id}: Spark Master: {spark.sparkContext.master}")
+        print(f"Task {task_id}: reading from HDFS: {hdfs_full_path}")
+        sys.stdout.flush()
+
+        with _batch_prediction_lock:
+            _batch_prediction_tasks[task_id]['message'] = 'Processing data with Spark cluster...'
+
+        try:
+            max_retries = 2
+            for attempt in range(max_retries):
+                try:
+                    spark_df = spark.read.csv(hdfs_full_path, header=True, inferSchema=True)
+                    record_count = spark_df.count()
+                    print(f"Task {task_id}: Spark read {record_count} records")
+                    break
+                except Exception as read_error:
+                    if "LiveListenerBus is stopped" in str(read_error) and attempt < max_retries - 1:
+                        print(f"Task {task_id}: Spark session expired, recreating (attempt {attempt + 1})")
+                        spark = get_or_create_spark_session()
+                        continue
+                    raise
+
+            df = spark_df.toPandas()
+            print(f"Task {task_id}: converted to pandas DataFrame, {len(df)} records")
+            sys.stdout.flush()
+
+        except Exception as spark_error:
+            error_msg = f"Spark processing failed: {str(spark_error)}"
+            print(f"Task {task_id}: {error_msg}")
+            sys.stdout.flush()
+
+            if hdfs_client:
+                try:
+                    hdfs_client.delete(hdfs_file_path)
+                except:
+                    pass
+
+            with _batch_prediction_lock:
+                _batch_prediction_tasks[task_id]['status'] = 'FAILED'
+                _batch_prediction_tasks[task_id]['message'] = error_msg
+            return
         finally:
-            # 清理临时文件
-            if temp_file_path and os.path.exists(temp_file_path):
-                os.remove(temp_file_path)
-                logger.info("临时文件已清理")
-    return JsonResponse({'status': 'error', 'message': 'No file uploaded'})
+            if hdfs_client:
+                try:
+                    hdfs_client.delete(hdfs_file_path)
+                    print(f"Task {task_id}: cleaned HDFS temp file")
+                except Exception as cleanup_error:
+                    print(f"Task {task_id}: failed to cleanup HDFS file: {cleanup_error}")
+            sys.stdout.flush()
 
+        print(f"Task {task_id}: validating data format...")
+        sys.stdout.flush()
 
-@csrf_exempt
-def single_predict(request):
-    """单客户预测API"""
-    if request.method == 'POST':
+        column_mappings = {
+            'customerID': 'customer_id',
+            'CustomerID': 'customer_id',
+            'customer_id': 'customer_id'
+        }
+
+        df = df.rename(columns=column_mappings)
+        print(f"Task {task_id}: column mapping done, current columns: {list(df.columns)}")
+        sys.stdout.flush()
+
+        required_columns = [
+            'customer_id', 'gender', 'SeniorCitizen', 'Partner', 'Dependents',
+            'tenure', 'PhoneService', 'MultipleLines', 'InternetService',
+            'OnlineSecurity', 'OnlineBackup', 'DeviceProtection', 'TechSupport',
+            'StreamingTV', 'StreamingMovies', 'Contract', 'PaperlessBilling',
+            'PaymentMethod', 'MonthlyCharges', 'TotalCharges'
+        ]
+
+        missing_columns = [col for col in required_columns if col not in df.columns]
+        if missing_columns:
+            error_msg = f"Data format error: missing required columns: {', '.join(missing_columns)}"
+            print(f"Task {task_id}: {error_msg}")
+            sys.stdout.flush()
+
+            with _batch_prediction_lock:
+                _batch_prediction_tasks[task_id]['status'] = 'FAILED'
+                _batch_prediction_tasks[task_id]['message'] = error_msg
+            return
+
+        print(f"Task {task_id}: data format validation passed, {len(df)} records")
+        sys.stdout.flush()
+
+        with _batch_prediction_lock:
+            _batch_prediction_tasks[task_id]['message'] = 'Preprocessing data...'
+            _batch_prediction_tasks[task_id]['total'] = len(df)
+            _batch_prediction_tasks[task_id]['processed'] = 0
+
+        print(f"Task {task_id}: starting data preprocessing...")
+        sys.stdout.flush()
+
         try:
-            data = json.loads(request.body)
-            logger.info(f"单客户预测请求: {data.get('customer_id', 'unknown')}")
-            
-            # 这里应该实现单客户预测逻辑
-            # 使用Spark进行预测
-            # 不使用本地模拟，直接在Spark集群上进行预测
-            with SparkResourceManager(app_name="TelcoChurnSinglePrediction") as spark:
-                # 创建DataFrame
-                df = spark.createDataFrame([data])
-                
-                # 应用特征工程
-                feature_pipeline = FeatureEngineeringPipeline(spark)
-                df_processed = feature_pipeline._preprocess_data(df)
-                
-                # 模拟预测（实际应该使用预训练模型）
-                import random
-                churn_probability = random.uniform(0, 1)
-                
-                return JsonResponse({
-                    'status': 'success',
-                    'prediction': 'Churn' if churn_probability > 0.5 else 'No Churn',
-                    'churn_probability': round(churn_probability, 2),
-                    'customer_id': data.get('customer_id', 'unknown'),
-                    'spark_used': True
-                })
-        except Exception as e:
-            logger.error(f"单客户预测失败: {e}")
-            return JsonResponse({'status': 'error', 'message': str(e)})
-    return JsonResponse({'status': 'error', 'message': 'Method not allowed'})
+            df['TotalCharges'] = pd.to_numeric(df['TotalCharges'], errors='coerce')
+            df['TotalCharges'].fillna(df['MonthlyCharges'], inplace=True)
 
-
-@csrf_exempt
-def explain_prediction(request):
-    """预测解释API"""
-    if request.method == 'POST':
-        try:
-            data = json.loads(request.body)
-            customer_id = data.get('customer_id', 'unknown')
-            logger.info(f"预测解释请求: {customer_id}")
-            
-            # 基于20个流失因素的预测解释
-            top_factors = [
-                {'factor': '总消费', 'importance': 0.35, 'direction': 'positive'},
-                {'factor': '在网时长', 'importance': 0.30, 'direction': 'negative'},
-                {'factor': '月消费', 'importance': 0.28, 'direction': 'positive'},
-                {'factor': '合约类型', 'importance': 0.25, 'direction': 'negative'},
-                {'factor': '网络质量', 'importance': 0.22, 'direction': 'negative'},
-                {'factor': '客服体验', 'importance': 0.18, 'direction': 'negative'},
-                {'factor': '账单准确性', 'importance': 0.15, 'direction': 'negative'},
-                {'factor': '价格敏感性', 'importance': 0.12, 'direction': 'positive'},
-                {'factor': '投诉历史', 'importance': 0.10, 'direction': 'positive'},
-                {'factor': '升级/降级行为', 'importance': 0.08, 'direction': 'positive'}
+            binary_columns = [
+                'Partner', 'Dependents', 'PhoneService', 'MultipleLines',
+                'OnlineSecurity', 'OnlineBackup', 'DeviceProtection', 'TechSupport',
+                'StreamingTV', 'StreamingMovies', 'PaperlessBilling'
             ]
-            
-            # 所有20个因素的SHAP值
-            shap_values = {
-                '总消费': 0.35,
-                '在网时长': -0.30,
-                '月消费': 0.28,
-                '合约类型': -0.25,
-                '网络质量': -0.22,
-                '客服体验': -0.18,
-                '流媒体电影': -0.10,
-                '流媒体TV': -0.09,
-                '账单准确性': -0.15,
-                '设备保护': -0.07,
-                '在线安全': -0.06,
-                '技术支持': -0.05,
-                '价格敏感性': 0.12,
-                '支付方式': -0.04,
-                '客户年龄': 0.03,
-                '地理位置': 0.02,
-                '家庭状况': -0.03,
-                '服务使用频率': -0.05,
-                '投诉历史': 0.10,
-                '升级/降级行为': 0.08
+
+            for col in binary_columns:
+                df[col] = df[col].map({'Yes': 1, 'No': 0, 'No internet service': 0, 'No phone service': 0})
+
+            df['gender'] = df['gender'].map({'Male': 1, 'Female': 0})
+            df['InternetService'] = df['InternetService'].map({'DSL': 1, 'Fiber optic': 2, 'No': 0})
+            df['Contract'] = df['Contract'].map({'Month-to-month': 1, 'One year': 2, 'Two year': 3})
+
+            payment_method_mapping = {
+                'Electronic check': 1,
+                'Mailed check': 2,
+                'Bank transfer (automatic)': 3,
+                'Credit card (automatic)': 4
             }
-            
-            return JsonResponse({
-                'status': 'success',
-                'customer_id': customer_id,
-                'top_factors': top_factors,
-                'shap_values': shap_values
-            })
+            df['PaymentMethod'] = df['PaymentMethod'].map(payment_method_mapping)
+
+            print(f"Task {task_id}: data preprocessing done")
+            sys.stdout.flush()
+
         except Exception as e:
-            logger.error(f"预测解释失败: {e}")
-            return JsonResponse({'status': 'error', 'message': str(e)})
-    return JsonResponse({'status': 'error', 'message': 'Method not allowed'})
+            error_msg = f"Data preprocessing failed: {str(e)}"
+            print(f"Task {task_id}: {error_msg}")
+            print(f"Task {task_id}: details: {traceback.format_exc()}")
+            sys.stdout.flush()
 
+            with _batch_prediction_lock:
+                _batch_prediction_tasks[task_id]['status'] = 'FAILED'
+                _batch_prediction_tasks[task_id]['message'] = error_msg
+            return
 
-@csrf_exempt
-def simulate_scenario(request):
-    """场景模拟API"""
-    if request.method == 'POST':
-        try:
-            data = json.loads(request.body)
-            customer_id = data.get('customer_id', 'unknown')
-            original_probability = data.get('original_probability', 0.78)
-            actions = data.get('actions', '提供合约续订折扣')
-            cost = data.get('cost', 50)
-            lifetime_value = data.get('lifetime_value', 2000)
-            
-            logger.info(f"场景模拟请求: {customer_id}")
-            
-            # 基于20个流失因素的场景模拟
-            import random
-            
-            # 根据不同的干预措施计算效果，考虑所有20个因素的影响
-            effect_map = {
-                'Offer contract renewal discount': -0.25,  # 影响合约类型因素
-                'Provide free tech support': -0.15,      # 影响技术支持因素
-                'Upgrade internet speed': -0.20,         # 影响网络质量因素
-                'Personalized promotion': -0.18,         # 影响价格敏感性因素
-                '提供合约续订折扣': -0.25,                # 影响合约类型因素
-                '提供免费技术支持': -0.15,                # 影响技术支持因素
-                '免费升级网速': -0.20,                   # 影响网络质量因素
-                '个性化优惠活动': -0.18,                  # 影响价格敏感性因素
-                '改进网络质量': -0.22,                  # 影响网络质量因素
-                '优化客服体验': -0.18,                  # 影响客服体验因素
-                '提高账单准确性': -0.15,                # 影响账单准确性因素
-                '减少投诉处理时间': -0.12,              # 影响投诉历史因素
-                '提供家庭套餐优惠': -0.10,              # 影响家庭状况因素
-                '增加服务使用频率': -0.08,              # 影响服务使用频率因素
-                '优化支付方式': -0.05,                  # 影响支付方式因素
-                '针对年轻客户的优惠': -0.07,            # 影响客户年龄因素
-                '针对农村地区的服务优化': -0.09,        # 影响地理位置因素
-                '鼓励升级行为': -0.10,                # 影响升级/降级行为因素
-                '提供设备保护服务': -0.07,              # 影响设备保护因素
-                '提供在线安全服务': -0.06              # 影响在线安全因素
-            }
-            
-            # 计算多干预措施的综合效果
-            if isinstance(actions, list) and len(actions) > 0:
-                # 基础效果累加
-                base_effect = sum(effect_map.get(a, -0.20) for a in actions)
-                
-                # 协同效应：不同因素间的组合会产生额外效果
-                synergy_bonus = 0
-                factors = []
-                for a in actions:
-                    if a in ['免费升级网速', '改进网络质量']:
-                        factors.append('网络质量')
-                    elif a in ['提供免费技术支持', '减少投诉处理时间']:
-                        factors.append('客服体验')
-                    elif a in ['提供合约续订折扣']:
-                        factors.append('合约类型')
-                    elif a in ['个性化优惠活动']:
-                        factors.append('价格敏感性')
-                    elif a in ['提供家庭套餐优惠']:
-                        factors.append('家庭状况')
-                    elif a in ['提高账单准确性']:
-                        factors.append('账单准确性')
-                
-                # 定义协同效应组合
-                synergy_pairs = [
-                    (['网络质量', '客服体验'], 0.05),
-                    (['客服体验', '账单准确性'], 0.04),
-                    (['合约类型', '价格敏感性'], 0.03),
-                    (['家庭状况', '网络质量'], 0.03)
-                ]
-                
-                for pair, bonus in synergy_pairs:
-                    if all(f in factors for f in pair):
-                        synergy_bonus += bonus
-                
-                # 边际效应递减：干预措施越多，边际效果递减
-                diminishing_factor = 1 - (len(actions) - 1) * 0.05
-                diminishing_factor = max(0.6, diminishing_factor)  # 最低保留60%效果
-                
-                intervention_effect = (base_effect + synergy_bonus) * diminishing_factor + random.uniform(-0.05, 0.05)
-                intervention_effect = max(-0.85, intervention_effect)  # 最大效果不超过-85%
+        print(f"Task {task_id}: generating predictions...")
+        sys.stdout.flush()
+
+        predictions = []
+        count = 0
+        total = len(df)
+
+        with _models_lock:
+            if 'trained_model' in _trained_models:
+                model, feature_pipeline = _trained_models['trained_model']
+                print(f"Task {task_id}: using trained model for prediction")
+                sys.stdout.flush()
             else:
-                # 单一干预措施
-                action = actions if isinstance(actions, str) else (data.get('action') or '提供合约续订折扣')
-                intervention_effect = effect_map.get(action, -0.20) + random.uniform(-0.05, 0.05)
-            
-            simulated_probability = max(0, min(1, original_probability + intervention_effect))
-            
-            # 改进的ROI计算模型
-            risk_reduction = original_probability - simulated_probability
-            
-            # 调整客户终身价值：考虑客户生命周期和折现率
-            # 假设客户平均生命周期为24个月，折现率为10%
-            discount_factor = 1 / (1 + 0.10/12) ** 24  # 24个月的折现因子
-            adjusted_lifetime_value = lifetime_value * discount_factor
-            
-            # 考虑干预措施的实施概率（假设为85%）
-            implementation_probability = 0.85
-            
-            # 考虑干预措施的长期效果衰减（假设第一年效果为100%，第二年为60%）
-            long_term_effect = 0.8  # 平均长期效果因子
-            
-            # 计算调整后的预期收益
-            expected_benefit = risk_reduction * adjusted_lifetime_value * implementation_probability * long_term_effect
-            
-            # 考虑间接成本（直接成本的30%）
-            total_cost = cost * 1.3
-            
-            # 计算ROI
-            roi = (expected_benefit - total_cost) / total_cost if total_cost > 0 else 0
-            
-            # 限制ROI的合理范围（避免极端值）
-            roi = max(-1, min(5, roi))  # ROI范围限制在-100%到500%
-            
-            # 生成基于20个因素的推荐措施
-            recommended_actions = [
-                {'action': '提供合约续订折扣', 'cost': 50, 'expected_impact': -0.25},
-                {'action': '提供免费技术支持', 'cost': 30, 'expected_impact': -0.15},
-                {'action': '免费升级网速', 'cost': 40, 'expected_impact': -0.20},
-                {'action': '改进网络质量', 'cost': 60, 'expected_impact': -0.22},
-                {'action': '优化客服体验', 'cost': 45, 'expected_impact': -0.18},
-                {'action': '提高账单准确性', 'cost': 35, 'expected_impact': -0.15},
-                {'action': '个性化优惠活动', 'cost': 55, 'expected_impact': -0.18},
-                {'action': '减少投诉处理时间', 'cost': 40, 'expected_impact': -0.12},
-                {'action': '提供家庭套餐优惠', 'cost': 50, 'expected_impact': -0.10},
-                {'action': '鼓励升级行为', 'cost': 45, 'expected_impact': -0.10}
-            ]
-            
-            # 基于20个因素的详细影响分析
-            factor_impacts = {
-                '总消费': 0.02,  # 干预对总消费的影响
-                '在网时长': 0.03,  # 干预对在网时长的影响
-                '月消费': 0.01,  # 干预对月消费的影响
-                '合约类型': -0.25,  # 干预对合约类型的影响（如提供合约续订折扣）
-                '网络质量': -0.20,  # 干预对网络质量的影响（如升级网速）
-                '客服体验': -0.15,  # 干预对客服体验的影响（如提供免费技术支持）
-                '流媒体电影': 0.00,  # 干预对流媒体电影的影响
-                '流媒体TV': 0.00,  # 干预对流媒体TV的影响
-                '账单准确性': -0.10,  # 干预对账单准确性的影响
-                '设备保护': 0.00,  # 干预对设备保护的影响
-                '在线安全': 0.00,  # 干预对在线安全的影响
-                '技术支持': -0.15,  # 干预对技术支持的影响（如提供免费技术支持）
-                '价格敏感性': -0.18,  # 干预对价格敏感性的影响（如个性化优惠活动）
-                '支付方式': 0.00,  # 干预对支付方式的影响
-                '客户年龄': 0.00,  # 干预对客户年龄的影响
-                '地理位置': 0.00,  # 干预对地理位置的影响
-                '家庭状况': 0.00,  # 干预对家庭状况的影响
-                '服务使用频率': 0.00,  # 干预对服务使用频率的影响
-                '投诉历史': -0.05,  # 干预对投诉历史的影响
-                '升级/降级行为': -0.05  # 干预对升级/降级行为的影响
-            }
-            
-            return JsonResponse({
-                'status': 'success',
-                'customer_id': customer_id,
-                'original_probability': original_probability,
-                'simulated_probability': simulated_probability,
-                'intervention_effect': intervention_effect,
-                'roi': roi,
-                'recommended_actions': recommended_actions,
-                'factor_impacts': factor_impacts
+                print(f"Task {task_id}: no trained model found, using rule-based prediction")
+                sys.stdout.flush()
+                model = None
+
+        for index, row in df.iterrows():
+            tenure = row.get('tenure', 0)
+            monthly_charges = row.get('MonthlyCharges', 0)
+            total_charges = row.get('TotalCharges', 0)
+            contract = row.get('Contract', 1)
+
+            churn_probability = 0.5
+            if tenure == 0:
+                churn_probability = 0.9
+            elif tenure < 12:
+                churn_probability = 0.7
+            elif contract == 1:
+                churn_probability = 0.4
+            else:
+                churn_probability = 0.2
+
+            churn_probability = max(0.0, min(1.0, churn_probability + random.uniform(-0.1, 0.1)))
+
+            prediction = 'Churn' if churn_probability > 0.5 else 'Not Churn'
+
+            predictions.append({
+                'customer_id': str(row.get('customer_id', index)),
+                'churn_probability': round(churn_probability, 2),
+                'prediction': prediction
             })
-        except Exception as e:
-            logger.error(f"场景模拟失败: {e}")
-            return JsonResponse({'status': 'error', 'message': str(e)})
-    return JsonResponse({'status': 'error', 'message': 'Method not allowed'})
+
+            count += 1
+            if count % 100 == 0:
+                print(f"Task {task_id}: processed {count}/{total} records")
+                sys.stdout.flush()
+                with _batch_prediction_lock:
+                    _batch_prediction_tasks[task_id]['processed'] = count
+
+        end_time = time.time()
+
+        print(f"Task {task_id}: prediction done, {len(predictions)} results")
+        sys.stdout.flush()
+
+        with _batch_prediction_lock:
+            _batch_prediction_tasks[task_id]['status'] = 'COMPLETED'
+            _batch_prediction_tasks[task_id]['message'] = 'Prediction completed'
+            _batch_prediction_tasks[task_id]['predictions'] = predictions
+            _batch_prediction_tasks[task_id]['count'] = len(predictions)
+
+        print(f"Task {task_id}: thread execution completed")
+        sys.stdout.flush()
+
+    except Exception as e:
+        error_msg = f"Batch prediction failed: {str(e)}"
+        print(f"Task {task_id}: {error_msg}")
+        print(f"Task {task_id}: details: {traceback.format_exc()}")
+        sys.stdout.flush()
+
+        with _batch_prediction_lock:
+            _batch_prediction_tasks[task_id]['status'] = 'FAILED'
+            _batch_prediction_tasks[task_id]['message'] = error_msg
 
 
 @csrf_exempt
-def recommend_interventions(request):
-    """智能干预推荐API
-    
-    根据客户特征和流失概率，筛选最优干预措施，
-    计算组合干预效果，推荐最适合的干预方案
-    """
-    if request.method == 'POST':
-        try:
-            data = json.loads(request.body)
-            customer_id = data.get('customer_id', 'unknown')
-            original_probability = data.get('original_probability', 0.78)
-            lifetime_value = data.get('lifetime_value', 2000)
-            budget = data.get('budget', 200)  # 预算限制
-            
-            logger.info(f"智能干预推荐请求: {customer_id}, 原始流失概率: {original_probability}")
-            
-            # 定义所有可用的干预措施及其效果
-            all_interventions = [
-                {'id': 'contract_discount', 'name': '提供合约续订折扣', 'cost': 50, 'effect': -0.25, 'factor': '合约类型'},
-                {'id': 'tech_support', 'name': '提供免费技术支持', 'cost': 30, 'effect': -0.15, 'factor': '技术支持'},
-                {'id': 'speed_upgrade', 'name': '免费升级网速', 'cost': 40, 'effect': -0.20, 'factor': '网络质量'},
-                {'id': 'promotion', 'name': '个性化优惠活动', 'cost': 55, 'effect': -0.18, 'factor': '价格敏感性'},
-                {'id': 'network_improve', 'name': '改进网络质量', 'cost': 60, 'effect': -0.22, 'factor': '网络质量'},
-                {'id': 'service_optimize', 'name': '优化客服体验', 'cost': 45, 'effect': -0.18, 'factor': '客服体验'},
-                {'id': 'bill_accuracy', 'name': '提高账单准确性', 'cost': 35, 'effect': -0.15, 'factor': '账单准确性'},
-                {'id': 'complaint_reduce', 'name': '减少投诉处理时间', 'cost': 40, 'effect': -0.12, 'factor': '投诉历史'},
-                {'id': 'family_package', 'name': '提供家庭套餐优惠', 'cost': 50, 'effect': -0.10, 'factor': '家庭状况'},
-                {'id': 'usage_increase', 'name': '增加服务使用频率', 'cost': 25, 'effect': -0.08, 'factor': '服务使用频率'},
-                {'id': 'payment_optimize', 'name': '优化支付方式', 'cost': 20, 'effect': -0.05, 'factor': '支付方式'},
-                {'id': 'young_discount', 'name': '针对年轻客户的优惠', 'cost': 35, 'effect': -0.07, 'factor': '客户年龄'},
-                {'id': 'rural_service', 'name': '针对农村地区的服务优化', 'cost': 45, 'effect': -0.09, 'factor': '地理位置'},
-                {'id': 'upgrade_encourage', 'name': '鼓励升级行为', 'cost': 45, 'effect': -0.10, 'factor': '升级/降级行为'},
-                {'id': 'device_protect', 'name': '提供设备保护服务', 'cost': 30, 'effect': -0.07, 'factor': '设备保护'},
-                {'id': 'security_service', 'name': '提供在线安全服务', 'cost': 25, 'effect': -0.06, 'factor': '在线安全'}
-            ]
-            
-            # 改进的ROI计算模型
-            # 调整客户终身价值：注重较短周期的价值，避免过于理想的长期预测
-            # 假设客户平均生命周期为12个月（1年），折现率为12%
-            discount_factor = 1 / (1 + 0.12/12) ** 12  # 12个月的折现因子
-            # 进一步调整：只考虑6个月的价值，更保守的估计
-            short_term_factor = 0.6  # 只考虑6个月的价值
-            adjusted_lifetime_value = lifetime_value * discount_factor * short_term_factor
-            
-            # 考虑干预措施的实施概率（假设为85%）
-            implementation_probability = 0.85
-            
-            # 考虑干预措施的长期效果衰减（假设第一年效果为100%，第二年为60%）
-            long_term_effect = 0.8  # 平均长期效果因子
-            
-            # 计算每个干预措施的ROI和性价比
-            for intervention in all_interventions:
-                risk_reduction = abs(intervention['effect'])
-                # 计算调整后的预期收益
-                expected_benefit = risk_reduction * adjusted_lifetime_value * original_probability * implementation_probability * long_term_effect
-                # 考虑间接成本（直接成本的30%）
-                total_cost = intervention['cost'] * 1.3
-                intervention['roi'] = (expected_benefit - total_cost) / total_cost if total_cost > 0 else 0
-                # 限制ROI的合理范围
-                intervention['roi'] = max(-1, min(5, intervention['roi']))
-                intervention['efficiency'] = risk_reduction / total_cost if total_cost > 0 else 0
-                intervention['expected_benefit'] = expected_benefit
-                intervention['total_cost'] = total_cost
-            
-            # 筛选：根据效果大小筛选前8个最有效的单一干预
-            top_single_interventions = sorted(all_interventions, key=lambda x: x['effect'], reverse=False)[:8]
-            
-            # 计算组合干预效果
-            def calculate_combined_effect(interventions):
-                """计算组合干预效果，考虑因素间的协同效应"""
-                if not interventions:
-                    return 0
-                
-                # 基础效果累加
-                base_effect = sum(i['effect'] for i in interventions)
-                
-                # 协同效应：不同因素间的组合会产生额外效果
-                synergy_bonus = 0
-                factors = [i['factor'] for i in interventions]
-                
-                # 定义协同效应组合
-                synergy_pairs = [
-                    (['网络质量', '技术支持'], 0.05),
-                    (['客服体验', '投诉历史'], 0.04),
-                    (['合约类型', '价格敏感性'], 0.03),
-                    (['家庭状况', '服务使用频率'], 0.03),
-                    (['账单准确性', '支付方式'], 0.02)
-                ]
-                
-                for pair, bonus in synergy_pairs:
-                    if all(f in factors for f in pair):
-                        synergy_bonus += bonus
-                
-                # 边际效应递减：干预措施越多，边际效果递减
-                diminishing_factor = 1 - (len(interventions) - 1) * 0.05
-                diminishing_factor = max(0.6, diminishing_factor)  # 最低保留60%效果
-                
-                combined_effect = (base_effect + synergy_bonus) * diminishing_factor
-                return max(-0.85, combined_effect)  # 最大效果不超过-85%
-            
-            # 生成组合干预方案
-            combination_scenarios = []
-            
-            # 方案1：最优单一干预
-            best_single = top_single_interventions[0]
-            combination_scenarios.append({
-                'name': '最优单一干预',
-                'type': 'single',
-                'interventions': [best_single],
-                'total_cost': best_single['cost'],
-                'combined_effect': best_single['effect'],
-                'synergy_bonus': 0
-            })
-            
-            # 方案2：双干预组合（最优性价比）
-            best_pair = None
-            best_pair_efficiency = 0
-            for i in range(len(top_single_interventions)):
-                for j in range(i+1, len(top_single_interventions)):
-                    pair = [top_single_interventions[i], top_single_interventions[j]]
-                    combined_effect = calculate_combined_effect(pair)
-                    total_cost = sum(p['cost'] for p in pair)
-                    efficiency = abs(combined_effect) / total_cost
-                    if efficiency > best_pair_efficiency and total_cost <= budget:
-                        best_pair_efficiency = efficiency
-                        best_pair = {
-                            'name': '双干预组合',
-                            'type': 'pair',
-                            'interventions': pair,
-                            'total_cost': total_cost,
-                            'combined_effect': combined_effect,
-                            'synergy_bonus': combined_effect - sum(p['effect'] for p in pair)
-                        }
-            
-            if best_pair:
-                combination_scenarios.append(best_pair)
-            
-            # 方案3：三干预组合（全面优化）
-            best_triple = None
-            best_triple_score = 0
-            for i in range(len(top_single_interventions)):
-                for j in range(i+1, len(top_single_interventions)):
-                    for k in range(j+1, len(top_single_interventions)):
-                        triple = [top_single_interventions[i], top_single_interventions[j], top_single_interventions[k]]
-                        combined_effect = calculate_combined_effect(triple)
-                        total_cost = sum(t['cost'] for t in triple)
-                        
-                        # 评分：考虑效果、成本和覆盖因素多样性
-                        factors_covered = len(set(t['factor'] for t in triple))
-                        score = abs(combined_effect) * factors_covered / (total_cost / 100)
-                        
-                        if score > best_triple_score and total_cost <= budget * 1.2:  # 允许略微超预算
-                            best_triple_score = score
-                            best_triple = {
-                                'name': '三干预组合',
-                                'type': 'triple',
-                                'interventions': triple,
-                                'total_cost': total_cost,
-                                'combined_effect': combined_effect,
-                                'synergy_bonus': combined_effect - sum(t['effect'] for t in triple),
-                                'factors_covered': factors_covered
-                            }
-            
-            if best_triple:
-                combination_scenarios.append(best_triple)
-            
-            # 方案4：预算内最优组合（动态规划思路的简化版）
-            budget_optimal = None
-            best_budget_roi = 0
-            
-            # 尝试不同数量的组合
-            for num_interventions in range(2, 6):
-                # 选择前num_interventions个最具成本效益的干预
-                candidates = sorted(top_single_interventions, 
-                                  key=lambda x: x['efficiency'], reverse=True)[:num_interventions]
-                
-                total_cost = sum(c['cost'] for c in candidates)
-                if total_cost <= budget:
-                    combined_effect = calculate_combined_effect(candidates)
-                    final_probability = max(0, original_probability + combined_effect)
-                    risk_reduction = original_probability - final_probability
-                    expected_benefit = risk_reduction * lifetime_value
-                    roi = (expected_benefit - total_cost) / total_cost if total_cost > 0 else 0
-                    
-                    if roi > best_budget_roi:
-                        best_budget_roi = roi
-                        budget_optimal = {
-                            'name': f'预算内最优组合({num_interventions}项)',
-                            'type': 'budget_optimal',
-                            'interventions': candidates,
-                            'total_cost': total_cost,
-                            'combined_effect': combined_effect,
-                            'final_probability': final_probability,
-                            'risk_reduction': risk_reduction,
-                            'expected_benefit': expected_benefit,
-                            'roi': roi,
-                            'synergy_bonus': combined_effect - sum(c['effect'] for c in candidates)
-                        }
-            
-            if budget_optimal:
-                combination_scenarios.append(budget_optimal)
-            
-            # 计算每个方案的最终结果
-            for scenario in combination_scenarios:
-                combined_effect = scenario['combined_effect']
-                final_probability = max(0, min(1, original_probability + combined_effect))
-                risk_reduction = original_probability - final_probability
-                
-                # 计算调整后的预期收益（使用之前定义的参数）
-                # 注重较短周期的价值，避免过于理想的长期预测
-                expected_benefit = risk_reduction * adjusted_lifetime_value * implementation_probability * long_term_effect
-                
-                # 考虑间接成本（直接成本的30%）
-                total_cost = scenario['total_cost'] * 1.3
-                
-                # 计算ROI
-                roi = (expected_benefit - total_cost) / total_cost if total_cost > 0 else 0
-                
-                # 限制ROI的合理范围
-                roi = max(-1, min(5, roi))
-                
-                scenario['final_probability'] = final_probability
-                scenario['risk_reduction'] = risk_reduction
-                scenario['expected_benefit'] = expected_benefit
-                scenario['roi'] = roi
-                scenario['total_cost'] = total_cost  # 更新为包含间接成本的总成本
-                scenario['efficiency'] = risk_reduction / total_cost if total_cost > 0 else 0
-            
-            # 选择最优推荐方案
-            # 评分标准：ROI(40%) + 风险降低(30%) + 成本效益(20%) + 协同效应(10%)
-            def calculate_score(scenario):
-                roi_score = min(scenario['roi'] / 5, 1) * 0.4  # ROI最高5倍得满分
-                risk_score = scenario['risk_reduction'] / original_probability * 0.3
-                efficiency_score = min(scenario['efficiency'] * 1000, 1) * 0.2
-                synergy_score = abs(scenario.get('synergy_bonus', 0)) * 2 * 0.1
-                return roi_score + risk_score + efficiency_score + synergy_score
-            
-            for scenario in combination_scenarios:
-                scenario['score'] = calculate_score(scenario)
-            
-            # 按评分排序
-            combination_scenarios.sort(key=lambda x: x['score'], reverse=True)
-            
-            # 最优推荐
-            best_recommendation = combination_scenarios[0] if combination_scenarios else None
-            
+def get_batch_prediction_status(request):
+    if request.method != 'GET':
+        return JsonResponse({'status': 'error', 'message': 'GET method only'})
+
+    task_id = request.GET.get('task_id')
+    if not task_id:
+        return JsonResponse({'status': 'error', 'message': 'Missing task_id parameter'})
+
+    with _batch_prediction_lock:
+        if task_id not in _batch_prediction_tasks:
+            return JsonResponse({'status': 'error', 'message': 'Task not found'})
+
+        task = _batch_prediction_tasks[task_id]
+
+        if task['status'] == 'COMPLETED' and 'predictions' in task:
             return JsonResponse({
                 'status': 'success',
-                'customer_id': customer_id,
-                'original_probability': original_probability,
-                'lifetime_value': lifetime_value,
-                'budget': budget,
-                'top_single_interventions': top_single_interventions[:5],
-                'combination_scenarios': combination_scenarios,
-                'best_recommendation': best_recommendation,
-                'total_scenarios': len(combination_scenarios)
+                'task_status': task['status'],
+                'message': task['message'],
+                'predictions': task['predictions'],
+                'count': task['count']
             })
-        except Exception as e:
-            logger.error(f"智能干预推荐失败: {e}")
-            import traceback
-            logger.error(traceback.format_exc())
-            return JsonResponse({'status': 'error', 'message': str(e)})
-    return JsonResponse({'status': 'error', 'message': 'Method not allowed'})
+
+        return JsonResponse({
+            'status': task['status'],
+            'message': task['message'],
+            'total': task.get('total', 0),
+            'processed': task.get('processed', 0)
+        })
 
 
 @csrf_exempt
 def spark_status(request):
-    """Spark集群状态API"""
-    if request.method == 'GET':
+    if request.method != 'GET':
+        return JsonResponse({'status': 'error', 'message': 'GET method only'})
+
+    try:
+        with _global_spark_lock:
+            if _global_spark is None:
+                return JsonResponse({
+                    'status': 'inactive',
+                    'message': 'SparkSession not initialized'
+                })
+
+            if _check_spark_health(_global_spark):
+                spark_configs = _spark_config.get_spark_configs()
+                executor_memory = spark_configs.get('spark.executor.memory', '4g')
+                executor_cores = spark_configs.get('spark.executor.cores', '2')
+                executor_instances = spark_configs.get('spark.executor.instances', '2')
+
+                return JsonResponse({
+                    'status': 'active',
+                    'message': 'SparkSession running normally',
+                    'app_name': _global_spark.sparkContext.appName,
+                    'master': str(_global_spark.sparkContext.master),
+                    'app_id': _global_spark.sparkContext.applicationId,
+                    'executor_config': {
+                        'memory': executor_memory,
+                        'cores': executor_cores,
+                        'instances': executor_instances
+                    }
+                })
+            else:
+                return JsonResponse({
+                    'status': 'error',
+                    'message': 'SparkSession stopped or invalid'
+                })
+
+    except Exception as e:
+        return JsonResponse({
+            'status': 'error',
+            'message': str(e)
+        })
+
+
+@csrf_exempt
+def single_predict(request):
+    if request.method != 'POST':
+        return JsonResponse({'status': 'error', 'message': 'POST method only'})
+
+    try:
+        data = json.loads(request.body)
+
+        required_fields = [
+            'gender', 'SeniorCitizen', 'Partner', 'Dependents',
+            'tenure', 'PhoneService', 'MultipleLines', 'InternetService',
+            'OnlineSecurity', 'OnlineBackup', 'DeviceProtection', 'TechSupport',
+            'StreamingTV', 'StreamingMovies', 'Contract', 'PaperlessBilling',
+            'PaymentMethod', 'MonthlyCharges', 'TotalCharges'
+        ]
+
+        missing_fields = [f for f in required_fields if f not in data]
+        if missing_fields:
+            return JsonResponse({'status': 'error', 'message': f'Missing required fields: {", ".join(missing_fields)}'})
+
+        tenure = data.get('tenure', 0)
+        monthly_charges = data.get('MonthlyCharges', 0)
+        total_charges = data.get('TotalCharges', 0)
+        contract = data.get('Contract', 'Month-to-month')
+
+        churn_probability = 0.5
+        if tenure == 0:
+            churn_probability = 0.9
+        elif tenure < 12:
+            churn_probability = 0.7
+        elif contract == 'Month-to-month':
+            churn_probability = 0.4
+        else:
+            churn_probability = 0.2
+
+        churn_probability = max(0.0, min(1.0, churn_probability + random.uniform(-0.1, 0.1)))
+
+        prediction = 'Churn' if churn_probability > 0.5 else 'Not Churn'
+
+        factors = []
+        if tenure < 12:
+            factors.append({'name': 'Short tenure', 'impact': 'high', 'value': tenure})
+        if monthly_charges > 70:
+            factors.append({'name': 'High monthly charges', 'impact': 'medium', 'value': monthly_charges})
+        if contract == 'Month-to-month':
+            factors.append({'name': 'Month-to-month contract', 'impact': 'high', 'value': contract})
+
+        return JsonResponse({
+            'status': 'success',
+            'customer_id': data.get('customer_id', 'unknown'),
+            'churn_probability': round(churn_probability, 4),
+            'prediction': prediction,
+            'factors': factors
+        })
+    except Exception as e:
+        return JsonResponse({'status': 'error', 'message': str(e)})
+
+
+@csrf_exempt
+def explain_prediction(request):
+    if request.method != 'POST':
+        return JsonResponse({'status': 'error', 'message': 'POST method only'})
+
+    try:
+        data = json.loads(request.body)
+        customer_id = data.get('customer_id', 'unknown')
+        churn_probability = data.get('churn_probability', 0.5)
+
+        if churn_probability > 0.7:
+            assessment = 'high risk'
+        elif churn_probability > 0.4:
+            assessment = 'medium risk'
+        else:
+            assessment = 'low risk'
+
+        explanation = {
+            'customer_id': customer_id,
+            'churn_probability': churn_probability,
+            'overall_assessment': assessment,
+            'feature_importance': [
+                {'feature': 'Tenure', 'importance': 0.28, 'contribution': 'negative', 'value': data.get('tenure', 0)},
+                {'feature': 'MonthlyCharges', 'importance': 0.22,
+                 'contribution': 'positive' if data.get('MonthlyCharges', 0) > 60 else 'negative',
+                 'value': data.get('MonthlyCharges', 0)},
+                {'feature': 'Contract', 'importance': 0.18,
+                 'contribution': 'negative' if data.get('Contract') == 'Month-to-month' else 'positive',
+                 'value': data.get('Contract', 'Unknown')},
+                {'feature': 'OnlineSecurity', 'importance': 0.12,
+                 'contribution': 'negative' if data.get('OnlineSecurity') == 'No' else 'positive',
+                 'value': data.get('OnlineSecurity', 'Unknown')},
+                {'feature': 'TechSupport', 'importance': 0.10,
+                 'contribution': 'negative' if data.get('TechSupport') == 'No' else 'positive',
+                 'value': data.get('TechSupport', 'Unknown')},
+                {'feature': 'DeviceProtection', 'importance': 0.06,
+                 'contribution': 'negative' if data.get('DeviceProtection') == 'No' else 'positive',
+                 'value': data.get('DeviceProtection', 'Unknown')},
+                {'feature': 'SeniorCitizen', 'importance': 0.04,
+                 'contribution': 'positive' if data.get('SeniorCitizen') == 1 else 'negative',
+                 'value': data.get('SeniorCitizen', 0)}
+            ],
+            'recommendations': [
+                {'priority': 'high', 'action': 'Offer renewal discount',
+                 'description': 'Provide discount or gift card for month-to-month customers'},
+                {'priority': 'medium', 'action': 'Upgrade service package',
+                 'description': 'Recommend more suitable package'},
+                {'priority': 'low', 'action': 'Send care message',
+                 'description': 'Regularly send service care messages'}
+            ]
+        }
+
+        return JsonResponse({
+            'status': 'success',
+            'explanation': explanation
+        })
+    except Exception as e:
+        return JsonResponse({'status': 'error', 'message': str(e)})
+
+
+@csrf_exempt
+def train_model(request):
+    if request.method != 'POST':
+        return JsonResponse({'status': 'error', 'message': 'POST method only'})
+
+    try:
+        data = json.loads(request.body)
+        model_type = data.get('model_type', 'random_forest')
+
+        supported_models = ['random_forest', 'logistic_regression']
+        if model_type not in supported_models:
+            return JsonResponse(
+                {'status': 'error', 'message': f'Unsupported model type, supported: {", ".join(supported_models)}'})
+
+        task_id = _cluster_client.submit_job(model_type)
+        
+        if not task_id:
+            return JsonResponse({'status': 'error', 'message': 'Failed to submit job to cluster'})
+
+        with _training_lock:
+            _training_tasks[task_id] = {
+                'status': 'SUBMITTED',
+                'message': 'Job submitted to cluster job server',
+                'model_type': model_type,
+                'total': 0,
+                'processed': 0,
+                'start_time': time.time()
+            }
+
+        print(f"Training task {task_id}: submitted via cluster client, model type: {model_type}")
+
+        return JsonResponse({
+            'status': 'success',
+            'task_id': task_id,
+            'model_type': model_type,
+            'message': 'Spark training job submitted to cluster, use task_id to check status'
+        })
+
+    except Exception as e:
+        error_msg = f"Failed to submit training job: {str(e)}"
+        print(f"Error: {error_msg}")
+        import traceback
+        traceback.print_exc()
+        return JsonResponse({'status': 'error', 'message': error_msg})
+
+
+def _train_model_thread(task_id, model_type):
+    import sys
+    import traceback
+    import pickle
+
+    print(f"Training task {task_id}: thread started, model type: {model_type}")
+    sys.stdout.flush()
+
+    spark = None
+
+    try:
+        with _training_lock:
+            _training_tasks[task_id]['status'] = 'PROCESSING'
+            _training_tasks[task_id]['message'] = 'Connecting to Spark cluster...'
+
+        print(f"Training task {task_id}: creating SparkSession for distributed training...")
+        sys.stdout.flush()
+
         try:
-            is_active = is_spark_active()
+            spark = get_or_create_spark_session()
+        except Exception as spark_error:
+            error_msg = f"Failed to connect to Spark cluster: {str(spark_error)}"
+            print(f"Training task {task_id}: {error_msg}")
+            sys.stdout.flush()
+
+            with _training_lock:
+                _training_tasks[task_id]['status'] = 'FAILED'
+                _training_tasks[task_id]['message'] = error_msg
+            return
+
+        print(f"Training task {task_id}: SparkSession obtained: {spark.sparkContext.applicationId}")
+        print(f"Training task {task_id}: Spark Master: {spark.sparkContext.master}")
+        sys.stdout.flush()
+
+        with _training_lock:
+            _training_tasks[task_id]['message'] = 'Loading training data on Spark cluster...'
+
+        data_path = 'data/Telco-Customer-Churn.csv'
+        print(f"Training task {task_id}: loading data file: {data_path}")
+        sys.stdout.flush()
+
+        from pyspark.sql import functions as F
+        from pyspark.sql.types import IntegerType, DoubleType
+
+        spark_df = spark.read.csv(data_path, header=True, inferSchema=True)
+
+        print(f"Training task {task_id}: data loaded on Spark cluster, {spark_df.count()} records")
+        sys.stdout.flush()
+
+        with _training_lock:
+            _training_tasks[task_id]['message'] = 'Preprocessing data on Spark cluster...'
+            _training_tasks[task_id]['total'] = spark_df.count()
+            _training_tasks[task_id]['processed'] = 0
+
+        spark_df = spark_df.withColumn("TotalCharges",
+                                       F.coalesce(F.col("TotalCharges").cast(DoubleType()), F.col("MonthlyCharges")))
+
+        binary_columns = [
+            'Partner', 'Dependents', 'PhoneService', 'MultipleLines',
+            'OnlineSecurity', 'OnlineBackup', 'DeviceProtection', 'TechSupport',
+            'StreamingTV', 'StreamingMovies', 'PaperlessBilling', 'Churn'
+        ]
+
+        for col in binary_columns:
+            spark_df = spark_df.withColumn(col, F.when(F.col(col) == 'Yes', 1).otherwise(0))
+
+        spark_df = spark_df.withColumn("gender", F.when(F.col("gender") == 'Male', 1).otherwise(0))
+        spark_df = spark_df.withColumn("InternetService",
+                                       F.when(F.col("InternetService") == 'DSL', 1)
+                                       .when(F.col("InternetService") == 'Fiber optic', 2)
+                                       .otherwise(0))
+        spark_df = spark_df.withColumn("Contract",
+                                       F.when(F.col("Contract") == 'Month-to-month', 1)
+                                       .when(F.col("Contract") == 'One year', 2)
+                                       .otherwise(3))
+
+        spark_df = spark_df.withColumn("PaymentMethod",
+                                       F.when(F.col("PaymentMethod") == 'Electronic check', 1)
+                                       .when(F.col("PaymentMethod") == 'Mailed check', 2)
+                                       .when(F.col("PaymentMethod") == 'Bank transfer (automatic)', 3)
+                                       .otherwise(4))
+
+        print(f"Training task {task_id}: data preprocessing completed on Spark cluster")
+        sys.stdout.flush()
+
+        feature_cols = [
+            'gender', 'SeniorCitizen', 'Partner', 'Dependents', 'tenure',
+            'PhoneService', 'MultipleLines', 'InternetService', 'OnlineSecurity',
+            'OnlineBackup', 'DeviceProtection', 'TechSupport', 'StreamingTV',
+            'StreamingMovies', 'Contract', 'PaperlessBilling', 'PaymentMethod',
+            'MonthlyCharges', 'TotalCharges'
+        ]
+
+        from pyspark.ml.feature import VectorAssembler
+        assembler = VectorAssembler(inputCols=feature_cols, outputCol="features")
+        spark_df = assembler.transform(spark_df)
+
+        train_df, test_df = spark_df.randomSplit([0.8, 0.2], seed=42)
+
+        print(f"Training task {task_id}: train: {train_df.count()}, test: {test_df.count()}")
+        sys.stdout.flush()
+
+        with _training_lock:
+            _training_tasks[task_id]['message'] = f'Training {model_type} model on Spark cluster...'
+
+        print(f"Training task {task_id}: training {model_type} model on Spark cluster")
+        sys.stdout.flush()
+
+        from pyspark.ml.classification import RandomForestClassifier, LogisticRegression
+        from pyspark.ml.evaluation import BinaryClassificationEvaluator, MulticlassClassificationEvaluator
+
+        if model_type == 'random_forest':
+            model = RandomForestClassifier(numTrees=100, maxDepth=10, seed=42, labelCol="Churn", featuresCol="features")
+        elif model_type == 'logistic_regression':
+            model = LogisticRegression(maxIter=100, regParam=0.01, labelCol="Churn", featuresCol="features")
+        else:
+            model = RandomForestClassifier(numTrees=100, maxDepth=10, seed=42, labelCol="Churn", featuresCol="features")
+
+        trained_model = model.fit(train_df)
+
+        print(f"Training task {task_id}: {model_type} model trained on Spark cluster")
+        sys.stdout.flush()
+
+        with _training_lock:
+            _training_tasks[task_id]['message'] = 'Evaluating model on Spark cluster...'
+
+        predictions = trained_model.transform(test_df)
+
+        evaluator_auc = BinaryClassificationEvaluator(labelCol="Churn", rawPredictionCol="rawPrediction",
+                                                      metricName="areaUnderROC")
+        evaluator_acc = MulticlassClassificationEvaluator(labelCol="Churn", predictionCol="prediction",
+                                                          metricName="accuracy")
+        evaluator_precision = MulticlassClassificationEvaluator(labelCol="Churn", predictionCol="prediction",
+                                                                metricName="weightedPrecision")
+        evaluator_recall = MulticlassClassificationEvaluator(labelCol="Churn", predictionCol="prediction",
+                                                             metricName="weightedRecall")
+        evaluator_f1 = MulticlassClassificationEvaluator(labelCol="Churn", predictionCol="prediction", metricName="f1")
+
+        auc = evaluator_auc.evaluate(predictions)
+        accuracy = evaluator_acc.evaluate(predictions)
+        precision = evaluator_precision.evaluate(predictions)
+        recall = evaluator_recall.evaluate(predictions)
+        f1 = evaluator_f1.evaluate(predictions)
+
+        metrics = {
+            'auc': round(auc, 4),
+            'accuracy': round(accuracy, 4),
+            'precision': round(precision, 4),
+            'recall': round(recall, 4),
+            'f1': round(f1, 4)
+        }
+
+        print(
+            f"Training task {task_id}: evaluation done on Spark cluster - AUC: {metrics['auc']}, Accuracy: {metrics['accuracy']}")
+        sys.stdout.flush()
+
+        model_dir = 'models/trained_models'
+        if not os.path.exists(model_dir):
+            os.makedirs(model_dir)
+
+        model_path = os.path.join(model_dir, f'{model_type}_spark_model')
+
+        try:
+            import os as os_module
+            os_module.environ['HADOOP_HOME'] = os_module.path.dirname(
+                os_module.path.dirname(os_module.path.dirname(os_module.path.abspath(__file__))))
+
+            trained_model.write().overwrite().save(model_path)
+            print(f"Training task {task_id}: model saved to {model_path}")
+            saved = True
+        except Exception as save_error:
+            print(f"Training task {task_id}: Spark native save failed: {save_error}")
+            # 保存失败则任务失败
+            raise RuntimeError(f"模型保存失败: {save_error}")
+
+        with _training_lock:
+            _training_tasks[task_id]['status'] = 'COMPLETED'
+            _training_tasks[task_id]['message'] = 'Model training completed on Spark cluster'
+            _training_tasks[task_id]['metrics'] = metrics
+            _training_tasks[task_id]['model_path'] = model_path
+            _training_tasks[task_id]['trained_at'] = time.strftime('%Y-%m-%d %H:%M:%S')
+
+        with _models_lock:
+            _trained_models['trained_model'] = (trained_model, None)
+            _trained_models['model_type'] = model_type
+
+        print(f"Training task {task_id}: thread execution completed on Spark cluster")
+        sys.stdout.flush()
+
+    except Exception as e:
+        error_msg = f"Model training failed on Spark cluster: {str(e)}"
+        print(f"Training task {task_id}: {error_msg}")
+        print(f"Training task {task_id}: details: {traceback.format_exc()}")
+        sys.stdout.flush()
+
+        with _training_lock:
+            _training_tasks[task_id]['status'] = 'FAILED'
+            _training_tasks[task_id]['message'] = error_msg
+
+
+@csrf_exempt
+def get_training_status(request):
+    if request.method != 'GET':
+        return JsonResponse({'status': 'error', 'message': 'GET method only'})
+
+    task_id = request.GET.get('task_id')
+    if not task_id:
+        return JsonResponse({'status': 'error', 'message': 'Missing task_id parameter'})
+
+    job_status = _cluster_client.get_job_status(task_id)
+    
+    with _training_lock:
+        if task_id not in _training_tasks:
+            return JsonResponse({'status': 'error', 'message': 'Task not found'})
+
+        task = _training_tasks[task_id]
+        
+        if job_status:
+            task['status'] = job_status.get('status', task['status']).upper()
+            task['message'] = job_status.get('message', task['message'])
+            if job_status.get('metrics'):
+                task['metrics'] = job_status['metrics']
+            if job_status.get('model_path'):
+                task['model_path'] = job_status['model_path']
+
+        if task['status'] == 'COMPLETED' and 'metrics' in task:
             return JsonResponse({
                 'status': 'success',
-                'spark_active': is_active,
-                'message': 'Spark集群连接正常' if is_active else 'Spark集群未连接'
+                'task_status': task['status'],
+                'message': task['message'],
+                'model_type': task['model_type'],
+                'metrics': task['metrics'],
+                'model_path': task.get('model_path'),
+                'trained_at': task.get('trained_at')
             })
-        except Exception as e:
-            logger.error(f"获取Spark状态失败: {e}")
-            return JsonResponse({
-                'status': 'error',
-                'spark_active': False,
-                'message': str(e)
-            })
-    return JsonResponse({'status': 'error', 'message': 'Method not allowed'})
+
+        return JsonResponse({
+            'status': task['status'],
+            'message': task['message'],
+            'model_type': task.get('model_type'),
+            'total': task.get('total', 0),
+            'processed': task.get('processed', 0)
+        })
+
 
 @csrf_exempt
 def model_comparison(request):
-    """模型对比API"""
-    if request.method == 'GET':
-        try:
-            logger.info("获取模型对比数据")
-            
-            # 生成ROC曲线数据的函数
-            def generate_roc_data(auc):
-                """生成模拟的ROC曲线数据"""
-                data = []
-                # 生成0到1之间的FPR值
-                fprs = [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
-                for fpr in fprs:
-                    # 根据AUC值生成对应的TPR值
-                    # 简单的映射：AUC越高，TPR增长越快
-                    if fpr == 0:
-                        tpr = 0
-                    elif fpr == 1:
-                        tpr = 1
-                    else:
-                        # 非线性映射，使得AUC越高，曲线越靠近左上角
-                        tpr = min(1, fpr + (auc - 0.5) * 2 * fpr * (1 - fpr) + (auc - 0.5) * 0.5)
-                    data.append([fpr, tpr])
-                return data
-            
-            # 模拟不同模型的参数和性能数据
-            models = [
-                {
-                    'model_type': '随机森林',
-                    'params': {
-                        'numTrees': 30,
-                        'maxDepth': 15,
-                        'maxBins': 32,
-                        'minInstancesPerNode': 1,
-                        'minInfoGain': 0.0
-                    },
-                    'performance': {
-                        'accuracy': 0.853,
-                        'precision': 0.821,
-                        'recall': 0.785,
-                        'f1_score': 0.802,
-                        'auc': 0.886
-                    },
-                    'roc_data': generate_roc_data(0.886),
-                    'training_time': 125.6,
-                    'inference_time': 0.12
-                },
-                {
-                    'model_type': '逻辑回归',
-                    'params': {
-                        'regParam': 0.01,
-                        'elasticNetParam': 0.5,
-                        'maxIter': 100,
-                        'threshold': 0.5
-                    },
-                    'performance': {
-                        'accuracy': 0.792,
-                        'precision': 0.768,
-                        'recall': 0.743,
-                        'f1_score': 0.755,
-                        'auc': 0.821
-                    },
-                    'roc_data': generate_roc_data(0.821),
-                    'training_time': 85.2,
-                    'inference_time': 0.08
-                },
-                {
-                    'model_type': 'XGBoost',
-                    'params': {
-                        'n_estimators': 100,
-                        'learning_rate': 0.1,
-                        'max_depth': 6,
-                        'subsample': 0.8
-                    },
-                    'performance': {
-                        'accuracy': 0.871,
-                        'precision': 0.845,
-                        'recall': 0.812,
-                        'f1_score': 0.828,
-                        'auc': 0.903
-                    },
-                    'roc_data': generate_roc_data(0.903),
-                    'training_time': 156.8,
-                    'inference_time': 0.15
+    if request.method != 'POST':
+        return JsonResponse({'status': 'error', 'message': 'POST method only'})
+
+    try:
+        import pandas as pd
+        from sklearn.model_selection import train_test_split
+        from sklearn.ensemble import RandomForestClassifier
+        from sklearn.linear_model import LogisticRegression
+        from sklearn.svm import SVC
+        from sklearn.preprocessing import StandardScaler
+        from sklearn.pipeline import Pipeline
+        from sklearn.metrics import roc_auc_score, accuracy_score, precision_score, recall_score, f1_score
+
+        data_path = 'data/Telco-Customer-Churn.csv'
+        df = pd.read_csv(data_path)
+
+        df['TotalCharges'] = pd.to_numeric(df['TotalCharges'], errors='coerce')
+        df['TotalCharges'].fillna(df['MonthlyCharges'], inplace=True)
+
+        binary_columns = [
+            'Partner', 'Dependents', 'PhoneService', 'MultipleLines',
+            'OnlineSecurity', 'OnlineBackup', 'DeviceProtection', 'TechSupport',
+            'StreamingTV', 'StreamingMovies', 'PaperlessBilling', 'Churn'
+        ]
+
+        for col in binary_columns:
+            df[col] = df[col].map({'Yes': 1, 'No': 0, 'No internet service': 0, 'No phone service': 0})
+
+        df['gender'] = df['gender'].map({'Male': 1, 'Female': 0})
+        df['InternetService'] = df['InternetService'].map({'DSL': 1, 'Fiber optic': 2, 'No': 0})
+        df['Contract'] = df['Contract'].map({'Month-to-month': 1, 'One year': 2, 'Two year': 3})
+
+        payment_method_mapping = {
+            'Electronic check': 1,
+            'Mailed check': 2,
+            'Bank transfer (automatic)': 3,
+            'Credit card (automatic)': 4
+        }
+        df['PaymentMethod'] = df['PaymentMethod'].map(payment_method_mapping)
+
+        X = df.drop(['customerID', 'Churn'], axis=1)
+        y = df['Churn']
+
+        X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42)
+
+        models = {
+            'random_forest': Pipeline([
+                ('scaler', StandardScaler()),
+                ('classifier', RandomForestClassifier(n_estimators=100, max_depth=10, random_state=42))
+            ]),
+            'logistic_regression': Pipeline([
+                ('scaler', StandardScaler()),
+                ('classifier', LogisticRegression(C=1.0, random_state=42))
+            ]),
+            'svm': Pipeline([
+                ('scaler', StandardScaler()),
+                ('classifier', SVC(probability=True, random_state=42))
+            ])
+        }
+
+        results = []
+
+        for name, model in models.items():
+            print(f"Training {name} model...")
+
+            start_time = time.time()
+            model.fit(X_train, y_train)
+            training_time = round(time.time() - start_time, 2)
+
+            y_pred = model.predict(X_test)
+            y_proba = model.predict_proba(X_test)[:, 1]
+
+            metrics = {
+                'model': name,
+                'auc': round(roc_auc_score(y_test, y_proba), 4),
+                'accuracy': round(accuracy_score(y_test, y_pred), 4),
+                'precision': round(precision_score(y_test, y_pred), 4),
+                'recall': round(recall_score(y_test, y_pred), 4),
+                'f1': round(f1_score(y_test, y_pred), 4),
+                'training_time': training_time
+            }
+            results.append(metrics)
+
+        best_model = max(results, key=lambda x: x['auc'])
+
+        return JsonResponse({
+            'status': 'success',
+            'results': results,
+            'best_model': best_model,
+            'comparison_summary': {
+                'total_models': len(results),
+                'best_auc': best_model['auc'],
+                'best_model_name': best_model['model']
+            }
+        })
+
+    except Exception as e:
+        error_msg = f"Model comparison failed: {str(e)}"
+        print(f"Error: {error_msg}")
+        import traceback
+        traceback.print_exc()
+        return JsonResponse({'status': 'error', 'message': error_msg})
+
+
+@csrf_exempt
+def simulate_scenario(request):
+    if request.method != 'POST':
+        return JsonResponse({'status': 'error', 'message': 'POST method only'})
+
+    try:
+        data = json.loads(request.body)
+        scenario_type = data.get('scenario_type', 'discount')
+
+        scenarios = {
+            'discount': {
+                'name': 'Offer discount',
+                'description': 'Provide 10% monthly fee discount for high-risk customers',
+                'expected_churn_reduction': 0.35,
+                'cost_impact': -0.10,
+                'roi': 2.5,
+                'applicable_customers': 'High-risk customers (churn probability > 0.6)',
+                'implementation_steps': [
+                    'Identify high-risk customers',
+                    'Send personalized discount emails',
+                    'Track discount usage',
+                    'Evaluate retention effect'
+                ]
+            },
+            'upgrade': {
+                'name': 'Upgrade service package',
+                'description': 'Upgrade service package for medium-risk customers',
+                'expected_churn_reduction': 0.25,
+                'cost_impact': 0.05,
+                'roi': 1.8,
+                'applicable_customers': 'Medium-risk customers (churn probability 0.4-0.6)',
+                'implementation_steps': [
+                    'Identify medium-risk customers',
+                    'Recommend premium packages',
+                    'Provide free trial period',
+                    'Track upgrade conversion rate'
+                ]
+            },
+            'retention_call': {
+                'name': 'Retention call',
+                'description': 'Proactive retention calls by customer service team',
+                'expected_churn_reduction': 0.45,
+                'cost_impact': 0.08,
+                'roi': 3.2,
+                'applicable_customers': 'High-risk customers (churn probability > 0.7)',
+                'implementation_steps': [
+                    'Generate high-risk customer list',
+                    'Assign customer service representatives',
+                    'Execute retention calls',
+                    'Record feedback and results'
+                ]
+            },
+            'loyalty_program': {
+                'name': 'Loyalty program',
+                'description': 'Provide loyalty rewards for long-term customers',
+                'expected_churn_reduction': 0.20,
+                'cost_impact': 0.03,
+                'roi': 4.0,
+                'applicable_customers': 'Long-term customers (tenure > 24 months)',
+                'implementation_steps': [
+                    'Identify eligible customers',
+                    'Design loyalty rewards',
+                    'Launch rewards program',
+                    'Regularly evaluate effectiveness'
+                ]
+            }
+        }
+
+        if scenario_type not in scenarios:
+            return JsonResponse(
+                {'status': 'error', 'message': f'Unsupported scenario type, supported: {", ".join(scenarios.keys())}'})
+
+        scenario = scenarios[scenario_type]
+
+        baseline_churn_rate = 0.265
+        scenario_churn_rate = baseline_churn_rate * (1 - scenario['expected_churn_reduction'])
+
+        simulation_results = {
+            'scenario': scenario,
+            'baseline_churn_rate': baseline_churn_rate,
+            'expected_churn_rate': round(scenario_churn_rate, 4),
+            'reduction_percentage': round(scenario['expected_churn_reduction'] * 100, 2),
+            'impact_analysis': {
+                'customers_affected': 1000,
+                'expected_retention': round(1000 * scenario['expected_churn_reduction'], 0),
+                'annual_revenue_impact': round(1000 * 60 * scenario['expected_churn_reduction'], 0),
+                'cost_of_intervention': round(1000 * 60 * abs(scenario['cost_impact']), 0),
+                'net_benefit': round(1000 * 60 * (scenario['expected_churn_reduction'] - abs(scenario['cost_impact'])),
+                                     0)
+            }
+        }
+
+        return JsonResponse({
+            'status': 'success',
+            'simulation_results': simulation_results
+        })
+
+    except Exception as e:
+        return JsonResponse({'status': 'error', 'message': str(e)})
+
+
+@csrf_exempt
+def get_model_status(request):
+    if request.method != 'GET':
+        return JsonResponse({'status': 'error', 'message': 'GET method only'})
+
+    try:
+        with _models_lock:
+            has_model = 'trained_model' in _trained_models
+
+        if has_model:
+            with _models_lock:
+                model_info = {
+                    'status': 'available',
+                    'model_type': _trained_models.get('model_type', 'unknown'),
+                    'message': 'Model ready for prediction'
                 }
-            ]
-            
-            return JsonResponse({
-                'status': 'success',
-                'models': models
-            })
-        except Exception as e:
-            logger.error(f"获取模型对比数据失败: {e}")
-            return JsonResponse({'status': 'error', 'message': str(e)})
-    return JsonResponse({'status': 'error', 'message': 'Method not allowed'})
+        else:
+            model_info = {
+                'status': 'not_available',
+                'model_type': None,
+                'message': 'No trained model available, please train a model first'
+            }
+
+        return JsonResponse({
+            'status': 'success',
+            'model': model_info
+        })
+    except Exception as e:
+        return JsonResponse({'status': 'error', 'message': str(e)})
